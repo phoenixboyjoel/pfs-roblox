@@ -156,7 +156,9 @@ function HUD.new(props: Props): (Handle, Trove.Trove)
 			text = action.text,
 			variant = action.variant or "neutral",
 			textSize = "sm",
-			size = UDim2.fromOffset(Responsive.scale(104), Responsive.minHit()),
+			-- Never narrower than 104: on phones the text floor (14) equals "sm", so Button has
+			-- nothing left to shrink and an 88 px button truncated "LOCK 01:00". The phone bar wraps.
+			size = UDim2.fromOffset(math.max(104, Responsive.scale(104)), Responsive.minHit()),
 			layoutOrder = index,
 			name = action.key,
 			onClick = action.onClick,
