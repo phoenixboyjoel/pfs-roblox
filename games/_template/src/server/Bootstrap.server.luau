@@ -5,7 +5,8 @@
 --
 -- Order matters: DataService before anything that reads profiles; PlotService before
 -- IncomeService (plot assignment on join); LockService before TheftService (lock checks);
--- Admin last among core so every hook target exists; BuildHealth last of all.
+-- Admin last among core so every hook target exists; TestHarness after Admin (its `admin` hook);
+-- BuildHealth last of all.
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerScriptService = game:GetService("ServerScriptService")
@@ -33,6 +34,7 @@ local LiveOps = require(Server.LiveOps)
 local CodesService = require(Server.CodesService)
 local GroupPerk = require(Server.GroupPerk)
 local BuildHealth = require(Server.BuildHealth)
+local TestHooks = require(Server.TestHooks)
 
 local TAG = "Bootstrap"
 
@@ -57,6 +59,7 @@ local ShopService = require(Services.ShopService)
 local CodesHook = require(Services.CodesHook)
 local AdminHooks = require(Services.AdminHooks)
 local EventHooks = require(Services.EventHooks)
+local TestHarness = require(Services.TestHarness)
 local Mark = require(Services.Mark)
 
 -- 4. One deps table for everything (ADR-0002).
@@ -78,6 +81,7 @@ local deps = {
 	Admin = Admin,
 	BuildHealth = BuildHealth,
 	Mutations = Mutations,
+	TestHooks = TestHooks,
 }
 
 type Step = { name: string, init: () -> (), start: () -> () }
@@ -196,6 +200,14 @@ local steps: { Step } = {
 			Admin.Start()
 			AdminHooks.Start()
 		end,
+	},
+	{
+		-- Studio-only PFS_TestHook for the MCP regression; a no-op in live servers.
+		name = "TestHarness",
+		init = function()
+			TestHarness.Init(deps :: any)
+		end,
+		start = TestHarness.Start,
 	},
 	{ name = "BuildHealth", init = BuildHealth.Init, start = BuildHealth.Start },
 }
