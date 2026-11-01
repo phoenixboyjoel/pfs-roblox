@@ -21,7 +21,7 @@ odds, timers, products and codes:
 
 | Block | What to change |
 |---|---|
-| `game` | `name`, `slug`, `universeId`, `placeId`, `groupId`, `serverSize` (also set `Players.MaxPlayers` in the project json), `adminUserIds` |
+| `game` | `name`, `slug`, `universeId`, `placeId`, `groupId`, `serverSize` (also set `Players.MaxPlayers` in the project json), `adminUserIds`. Once `placeId` is set, add `"servePlaceIds": [<placeId>]` to the project json so Rojo refuses every other place; never leave it as `[]`, which Rojo reads as "no place allowed" |
 | `theme` | `creatureNoun`, `pluralNoun`, `currencyName`, `currencyIcon`, `spawnerName`, `baseNoun` — every HUD string reads these |
 | `items` | the roster: `key`, `name`, `rarity` (core `Rarity.tiers` name), `income`/s, `price`, `weight`, `luckAffected`, placeholder `shape` + `rgb`. Original names only (A-6). |
 | `spawn` | `itemPeriodSeconds` (belt roll), `restockSeconds` (synced Appointment), `restockMinRarity`, `beltPositions` |

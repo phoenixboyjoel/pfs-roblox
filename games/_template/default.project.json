@@ -1,6 +1,5 @@
 {
   "name": "pfs-template",
-  "servePlaceIds": [],
   "emitLegacyScripts": false,
   "tree": {
     "$className": "DataModel",
