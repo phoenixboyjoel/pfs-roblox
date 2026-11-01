@@ -68,6 +68,7 @@ All are saved under `~/.claude/projects/C--PFS-projects-pfs-roblox--claude-workt
 | T10 | P3 | Real persistence is untested. It needs "Enable Studio Access to API Services" on a test universe (Joel's settings change), or a Console gate that discounts `StudioAccessToApisNotAllowed` while access is off. | data and console steps above |
 | T11 | P3 | Plain `rbx_check` skips `games/_*`, so the only game in the repo is never built or type-checked by default. | `rbx_check.sh:80-82`; summary said `SKIP rojo build — no games` |
 | T12 | doc | SKILL §3 table: the first rebirth costs `rebirthCost(0)` = 500K, not `rebirthCost(1)`, and the Server-driven steps need rewriting for T2. | marker run |
+| T13 | P2 | The R15-only safety gate misses `"GameSettingsAvatar": "PlayerChoice"`: it matches a literal `"R6"` or an `AvatarType` key, but the template uses `GameSettingsAvatar`. Not exploited today, since the value is `R15`. | `scripts/checks/safety_gate.py:269`; flagged by `luau-reviewer` on `f8e80d4` (PASS, 0 blocking) |
 
 ## Not verified
 
