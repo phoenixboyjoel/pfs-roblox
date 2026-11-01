@@ -138,7 +138,7 @@ function Get-LspOutput([string]$Out) {
     return ($Out -split "`n" | Where-Object { $_ -notmatch "^\[INFO\]" -and $_ -notmatch "^\[WARN\] client does not allow" }) -join "`n"
 }
 if ((Have "rojo") -and (Have "luau-lsp") -and (Test-Path $Defs)) {
-    $sm = Invoke-Tool "rojo" @("sourcemap", "packages/core/default.project.json", "-o", "sourcemap.json")
+    $sm = Invoke-Tool "rojo" @("sourcemap", "--absolute", "packages/core/default.project.json", "-o", "sourcemap.json")
     if ($sm.Code -eq 0) {
         $coreTargets = @()
         foreach ($p in @("packages/core/src", "packages/ui/src")) {
@@ -155,7 +155,7 @@ if ((Have "rojo") -and (Have "luau-lsp") -and (Test-Path $Defs)) {
         $gd = Join-Path $Root "games/$g"
         $hasLuau = (Test-Path (Join-Path $gd "src")) -and (Get-ChildItem (Join-Path $gd "src") -Recurse -Filter "*.luau" | Select-Object -First 1)
         if (-not $hasLuau) { Record "luau-lsp $g" "SKIP" "no .luau under games/$g/src"; continue }
-        $sm = Invoke-Tool "rojo" @("sourcemap", "default.project.json", "-o", "sourcemap.json") $gd
+        $sm = Invoke-Tool "rojo" @("sourcemap", "--absolute", "default.project.json", "-o", "sourcemap.json") $gd
         if ($sm.Code -ne 0) { Write-Host $sm.Out; Record "luau-lsp $g" "FAIL" "rojo sourcemap failed"; continue }
         $r = Invoke-Tool "luau-lsp" @("analyze", "--definitions=../../$Defs", "--sourcemap=sourcemap.json", "--base-luaurc=../../.luaurc", "--ignore", "**/vendor/**", "src") $gd
         if ($r.Code -eq 0) { Record "luau-lsp $g" "PASS" "typecheck clean" }
