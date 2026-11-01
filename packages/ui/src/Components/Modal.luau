@@ -34,6 +34,7 @@ type State = {
 	onClose: (() -> ())?,
 	onOpen: (() -> ())?,
 	panel: Frame,
+	fit: () -> (),
 }
 
 local states: { [Instance]: State } = {}
@@ -106,7 +107,12 @@ function Modal.new(props: Props): (Frame, Trove.Trove, ScrollingFrame)
 		end
 		panel.Size = UDim2.fromOffset(math.max(200, w), math.max(160, h))
 	end
+	-- Size follows the viewport, not just the device class: built at join, the camera can still
+	-- report ~0×0 and the panel stuck at its 200×160 floor (2026-11-01 playtest, T4). Open re-fits.
 	fit()
+	trove:Add(Responsive.onResize(function()
+		fit()
+	end))
 	trove:Add(Responsive.onChanged(function()
 		fit()
 	end))
@@ -121,8 +127,13 @@ function Modal.new(props: Props): (Frame, Trove.Trove, ScrollingFrame)
 		end
 	end)
 
-	states[root] =
-		{ previousSelection = nil, onClose = props.onClose, onOpen = props.onOpen, panel = panel }
+	states[root] = {
+		previousSelection = nil,
+		onClose = props.onClose,
+		onOpen = props.onOpen,
+		panel = panel,
+		fit = fit,
+	}
 	trove:Add(function()
 		if root.Visible then
 			openCount = math.max(0, openCount - 1)
@@ -138,6 +149,7 @@ function Modal.open(root: Frame)
 	if state == nil or root.Visible then
 		return
 	end
+	state.fit()
 	root.Visible = true
 	openCount += 1
 	Theme.playSound("open")

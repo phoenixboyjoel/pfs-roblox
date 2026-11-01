@@ -71,6 +71,20 @@ PY=""
 if have python3; then PY=python3; elif have python; then PY=python; elif have py; then PY="py -3"; fi
 
 # Games to analyze/build. Skip games/_* unless --include-templates; honor --game.
+# With no real game yet the templates are the only game code, so include them automatically;
+# otherwise the default run builds and type-checks no game at all.
+TEMPLATES_NOTE=""
+if [ "$INCLUDE_TEMPLATES" = 0 ] && [ -z "$GAME" ] && [ -d games ]; then
+	REAL_GAMES=0
+	for d in games/*/; do
+		[ -f "$d/default.project.json" ] || continue
+		case "$(basename "$d")" in _*) ;; *) REAL_GAMES=1 ;; esac
+	done
+	if [ "$REAL_GAMES" = 0 ]; then
+		INCLUDE_TEMPLATES=1
+		TEMPLATES_NOTE=" (auto: no non-template game)"
+	fi
+fi
 GAMES=()
 if [ -d games ]; then
 	for d in games/*/; do
@@ -88,7 +102,7 @@ if [ -d games ]; then
 fi
 
 echo "== pfs-roblox rbx_check  (root: $ROOT)"
-echo "   games: ${GAMES[*]:-<none>}   fast=$FAST fix=$FIX templates=$INCLUDE_TEMPLATES"
+echo "   games: ${GAMES[*]:-<none>}   fast=$FAST fix=$FIX templates=$INCLUDE_TEMPLATES$TEMPLATES_NOTE"
 echo
 
 # ---------------------------------------------------------------------------------------------

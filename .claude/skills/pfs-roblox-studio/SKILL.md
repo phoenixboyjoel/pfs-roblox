@@ -34,15 +34,35 @@ Operate the built-in Roblox Studio MCP (official "Roblox Studio" plugin) against
 ## 2. Playtest recipe (manual drive)
 
 ```
-start_stop_play            -- start; wait ~3 s for Bootstrap (BuildHealth attribute appears)
-execute_luau datamodel_type="Server"   print("[PFS-MARK] boot ok", ServerScriptService:GetAttribute("BuildHealth"))
-execute_luau datamodel_type="Server"   -- drive services directly; print one [PFS-MARK] per step
-character_navigation / user_keyboard_input / user_mouse_input   -- only for client-side flows
+start_stop_play            -- SOLO play only; wait ~8 s for Bootstrap (BuildHealth attribute appears)
+execute_luau datamodel_type="Server"   PFS_TestHook:Invoke(...) for setup and live reads (below)
+execute_luau datamodel_type="Client"   real inputs: prompt:InputHoldBegin()/InputHoldEnd(), remotes
+character_navigation       -- walk a client's character; speed 1 respects the server's WalkSpeed
 get_console_output         -- grep [PFS-MARK] and "error"/"warn"; this is the evidence
 screen_capture             -- one per HUD state (phone + desktop viewport when checking UI)
 start_stop_play            -- stop; always stop before the next edit
 ```
 
+- **Live state only through the test hook.** `require(service)` inside `execute_luau` returns a
+  fresh copy with no live state. Use
+  `game:GetService("ServerStorage").PFS_TestHook:Invoke(name, ...)` → `{ ok, result }` or
+  `{ ok = false, err }`. Template hooks (`games/_template/src/server/services/TestHarness.luau`):
+  `state(userId)`, `age(userId, hours)`, `give(userId, key)`, `cash(userId, n)`,
+  `admin(userId, line)`, `hooks()`. The hook exists in Studio only (core `TestHooks`).
+  - With Studio API access ON, `age`, `cash` and `give` write the universe's real DataStore, just
+    like `/pfs cash`. `age` cannot be undone. Use them only on a test universe.
+- **Two or more players** (theft, defense, mid-carry leave, late-join): `start_stop_play` cannot
+  start them. In the main window set the play-mode dropdown left of Play to "Server & Clients",
+  set the client count to 2, and press Play (computer-use).
+  - `list_roblox_studios` then shows one instance whose focused DataModel is Server, plus one per
+    client (focused Client).
+  - Map each client with `Players.LocalPlayer`; UserIds are -1, -2, …
+  - Late joiner: the **Server** window's Test menu → Add Clients. It adds the configured count
+    again.
+  - End with the main window's Test → End Session. `start_stop_play false` on a test instance
+    does not close the session (it left three Studio processes, ~6 GB, running).
+- **A theft needs a non-newbie victim.** A fresh profile only loses currency for 24 h; run
+  `age(victimId, 25)` first. Victim and thief need ≥ 2 loaded players for the underdog rule.
 - `execute_luau` with `datamodel_type="Edit"` runs in plugin context: no players, no running
   services. Inspect a running server with `"Server"`, the local player with `"Client"`.
 - Print then read. A "request timed out" reply from `execute_luau` often ran anyway; recover output
@@ -59,14 +79,15 @@ Each step prints `[PFS-MARK] <step> <ok|fail> <detail>`; missing marker = fail.
 
 | Step | Drive | Marker |
 |---|---|---|
-| join | start play; wait for `BuildHealth` attribute | `boot ok <health>` |
-| first-purchase | `execute_luau` Server: give cash via Admin, call ShopService buy for the cheapest spawn item | `purchase ok <item> <cash_after>` |
-| income | wait one `SPAWN_PERIOD`; read income/sec from profile | `income ok <value>` |
-| rebirth | set cash to `Economy.rebirthCost(1)`, call RebirthService | `rebirth ok <mult>` |
-| theft-cycle | second client or server-side simulated thief: lock down → pick up → carrier slowed → deliver | `theft ok` / `defense ok` |
-| lock | assert `Appointment.countdown` remaining > 0 after lock | `lock ok <remaining>` |
-| mid-action-leave | kick the carrier mid-carry (`player:Kick()` in Server); assert item returned/dropped, no error | `leave ok` |
-| late-joiner | add a second player after 60 s; assert plot assigned, HUD populated, remotes present | `latejoin ok` |
+| join | start play; wait for `BuildHealth` attribute (in Server & Clients the 6 s `join` marker fires before players connect) | `boot ok <health>` |
+| first-purchase | hook `cash(id, 100000)`; client walks to the cheapest belt pad and holds its BuyPrompt | `purchase ok <item> <cash_after>` |
+| income | wait one `SPAWN_PERIOD`; read `state(id)` / `HUD_State` | `income ok <value>` |
+| rebirth | hook `cash` up to `Economy.rebirthCost(rebirths)` (500K for the first), client clicks REBIRTH | `rebirth ok <mult>` |
+| theft-cycle | 2 clients. Hook `give(victim, key)` + `age(victim, 25)`; thief `character_navigation` to the victim's slot pad, holds StealPrompt; `state(thief).carrying` set; walks home, holds DeliverPrompt | `theftstart ok` → `theft ok` |
+| defense | steal again; victim `character_navigation` to the thief's character | `defense ok <victim> caught <thief>` |
+| lock | client clicks LOCK; `state(id).locked`, remaining > 0 | `lock ok <remaining>` |
+| mid-action-leave | steal again (cap is 3/victim/24 h), move the victim away, `player:Kick()` the carrier from Server | `leave ok item returned` |
+| late-joiner | > 60 s in: Server window Test → Add Clients; `state(new).plotIndex > 0`, client has one of each `PFS_*` GUI, HUD cash, 15 remotes | `latejoin ok` (playtester prints it) |
 | data | release + reload profile; assert cash/items/rebirth persisted (test universe DataStores) | `data ok` |
 | console | zero `error` lines, warn count ≤ 3 | `console ok <warns>` |
 | screenshot | one `screen_capture` per HUD state | file names in the report |
@@ -156,3 +177,16 @@ excerpt, screenshot list. Any missing marker is a ticket, not a note.
 - 2026-11 (verify): the server cannot see a client's `Humanoid.WalkSpeed` write, so a server "re-assert" that compares its own value never fires; do not claim it as a defence, and judge only server-sampled positions (supersedes the earlier "re-assert speed server-side" wording).
 - 2026-11 (verify): never acknowledge a receipt for an unknown product id unless the id is on the explicit `monetization.retiredProductIds` list, because a rollout or a typo would otherwise silently eat a real purchase (P0-3 P2).
 - 2026-11 (verify): a non-re-entrant lock must error on a same-thread nested acquire (`Mutex.holder`, `DataService.update` guard), because a nested `DataService.update` from an `applyGrant` would deadlock that player's lock and with it `beforeRelease` and `EndSession`.
+- 2026-11 (_template): never ship `"servePlaceIds": []`; omit the key until the place exists, then list its id, because Rojo reads an empty list as "no place allowed" and refused the only Studio place, so nothing ever synced.
+- 2026-11 (_template): the Rojo plugin needs Studio's Script Injection permission (Plugins → Manage Plugins → Rojo); granting it is Joel's call, because a denied grant fails the whole initial sync with "denied script injection permission" and applies nothing.
+- 2026-11 (_template): `execute_luau` on Server gets its own require cache, so `require(service)` returns a fresh copy with no live state (`GameState.allRuntimes()` = 0 with a player in game); read and set up live state through `ServerStorage.PFS_TestHook` (core `TestHooks`, Studio only) and drive gameplay through client inputs, because direct service calls silently test nothing.
+- 2026-11 (_template): with `emitLegacyScripts: false` a `*.client.luau` under StarterPlayerScripts becomes a `RunContext=Client` Script that runs twice, because the original and the PlayerScripts copy both execute (duplicate GUIs, duplicate `PFS_Ready` → AntiExploit flag on every join); keep `"emitLegacyScripts": true` in every game project (ARCHITECTURE §2 mapping).
+- 2026-11 (_template): `rbx_check` (sh and ps1) now includes `games/_*` automatically when no non-template game exists, because the old default skipped them and built, type-checked and R15-gated no game at all.
+- 2026-11 (_template): `start_stop_play` always starts solo Play, whatever the play-mode dropdown says; start "Server & Clients" with the UI Play button, because the MCP has no multi-client start.
+- 2026-11 (_template): end a Server & Clients session with the main window's Test → End Session, because `start_stop_play false` on the test server's id answered "Game Stopped" and left the server and both clients running (~6 GB).
+- 2026-11 (_template): Add Clients is only enabled in the Server window's Test menu and adds the configured client count again, so expect two late joiners when the count is 2.
+- 2026-11 (_template): setting `TextWrapped = false` after `TextScaled = true` silently turns TextScaled off; the UI kit fits text explicitly instead (Button steps `TextSize` down until `TextFits`), because the code said TextScaled and the runtime read false.
+- 2026-11 (_template): `Responsive.onChanged` fires only on a device-CLASS change; size-based layout uses `Responsive.onResize` and re-fits on open, because the camera viewport is ~0×0 at join and the shop modal stuck at its 200×160 floor.
+- 2026-11 (_template): cancel a button's running color tween whenever its enabled state changes, because a release tween still running after `setEnabled(false)` left a disabled button in its variant color with grey text.
+- 2026-11 (_template): under the Device Simulator, `user_mouse_input` with `instance_path` lands offset by the device's safe-area inset (iPhone 17 Pro: −62, −20); click with explicit x/y = AbsolutePosition center + inset, because the instance_path click missed MENU and the touch arrived 62 px left.
+- 2026-11 (_template): code-built plots treat local +Z as the front, so their CFrame looks AWAY from the plaza (`CFrame.lookAt` points −Z at its target), because `lookAt(center, origin)` mirrored every plot and put the door on the far side.

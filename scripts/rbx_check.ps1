@@ -60,20 +60,32 @@ if (Have "python") { $Py = "python" }
 elseif (Have "python3") { $Py = "python3" }
 elseif (Have "py") { $Py = "py"; $PyArgs = @("-3") }
 
-# Games to analyze/build
+# Games to analyze/build. With no real game yet the templates are the only game code, so
+# include them automatically; otherwise the default run builds and type-checks no game at all.
+$WithTemplates = $IncludeTemplates.IsPresent
+$TemplatesNote = ""
+if (-not $WithTemplates -and -not $Game -and (Test-Path "games")) {
+    $real = @(Get-ChildItem "games" -Directory | Where-Object {
+        -not $_.Name.StartsWith("_") -and (Test-Path (Join-Path $_.FullName "default.project.json"))
+    })
+    if ($real.Count -eq 0) {
+        $WithTemplates = $true
+        $TemplatesNote = " (auto: no non-template game)"
+    }
+}
 $Games = @()
 if (Test-Path "games") {
     Get-ChildItem "games" -Directory | Sort-Object Name | ForEach-Object {
         $slug = $_.Name
         if (-not (Test-Path (Join-Path $_.FullName "default.project.json"))) { return }
-        if ($slug.StartsWith("_") -and -not $IncludeTemplates) { return }
-        if ($Game -and $slug -ne $Game -and -not ($IncludeTemplates -and $slug.StartsWith("_"))) { return }
+        if ($slug.StartsWith("_") -and -not $WithTemplates) { return }
+        if ($Game -and $slug -ne $Game -and -not ($WithTemplates -and $slug.StartsWith("_"))) { return }
         $Games += $slug
     }
 }
 
 Write-Host "== pfs-roblox rbx_check  (root: $Root)"
-Write-Host ("   games: {0}   fast={1} fix={2} templates={3}" -f ($(if ($Games) { $Games -join " " } else { "<none>" })), [int]$Fast.IsPresent, [int]$Fix.IsPresent, [int]$IncludeTemplates.IsPresent)
+Write-Host ("   games: {0}   fast={1} fix={2} templates={3}{4}" -f ($(if ($Games) { $Games -join " " } else { "<none>" })), [int]$Fast.IsPresent, [int]$Fix.IsPresent, [int]$WithTemplates, $TemplatesNote)
 Write-Host ""
 
 # ---------------------------------------------------------------------------- a. tools
@@ -188,7 +200,7 @@ elseif (Have "rojo") {
 # ---------------------------------------------------------------------------- g. safety gates
 if ($Py) {
     $sgArgs = @("-I", "scripts/checks/safety_gate.py")
-    if ($IncludeTemplates) { $sgArgs += "--include-templates" }
+    if ($WithTemplates) { $sgArgs += "--include-templates" }
     if ($Game) { $sgArgs += @("--game", $Game) }
     $r = Invoke-Tool $Py ($PyArgs + $sgArgs)
     ($r.Out -split "`n" | Where-Object { $_ -notmatch "^safety_gate:" } | Select-Object -First 80) | ForEach-Object { Write-Host $_ }

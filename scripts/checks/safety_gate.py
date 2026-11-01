@@ -20,7 +20,8 @@ Rules (ids are stable; CLAUDE.md and README reference them):
   banned-social      discord, dsc.gg, youtube.com, youtu.be, twitter, x.com, tiktok, instagram
   banned-ip          brainrot meme character names and licensed IP (A-6); whole-word, case-insensitive
   legacy-chat        game:GetService("Chat")
-  r6-avatar          "R6" in a Rojo project json / AvatarType property
+  r6-avatar          "R6"/MorphToR6 in a Rojo project json, or an AvatarType/GameSettingsAvatar
+                     value that is not R15 (PlayerChoice, 0, 2, {"Enum": n != 1})
   feed-reward        watch to earn / infinite scroll / autoplay phrases (WARN)
   reserved-name      Windows reserved file names (nul, con, aux, prn, com1-9, lpt1-9)
   path-length        repo-relative path longer than 200 chars
@@ -118,6 +119,11 @@ def word_re(term: str) -> re.Pattern:
     # whole word, case-insensitive; dots inside the term are literal
     return re.compile(r"(?<![A-Za-z0-9])" + re.escape(term) + r"(?![A-Za-z0-9])", re.I)
 
+
+# R15 only (A-4): StarterPlayer.GameSettingsAvatar / AvatarType must be R15 in every form Rojo
+# accepts: the enum name, its number (GameAvatarType.R15 = 1) or the explicit {"Enum": 1}.
+AVATAR_KEY_RE = re.compile(r'"(?:AvatarType|GameSettingsAvatar)"\s*:\s*(.*)$')
+AVATAR_R15_RE = re.compile(r'^(?:"R15"|"Enum\.GameAvatarType\.R15"|1|\{\s*"Enum"\s*:\s*1\s*\})\s*,?$')
 
 SOCIAL_RES = [(t, word_re(t)) for t in SOCIAL_TERMS]
 IP_RES = [(t, word_re(t)) for t in IP_TERMS]
@@ -266,9 +272,12 @@ def check_json(path: Path, text: str, out: list[Violation]) -> None:
             if rx.search(raw):
                 out.append(Violation(r, i, "feed-reward", f"{term}: {raw}", level="WARN"))
         if path.name.endswith(".project.json") or path.name.endswith(".meta.json"):
-            if re.search(r'"R6"', raw) or re.search(r'AvatarType"\s*:\s*"(?:R6|PlayerChoice)"', raw):
+            if re.search(r'"R6"', raw) or re.search(r'"MorphToR6"', raw):
                 out.append(Violation(r, i, "r6-avatar", raw))
-            if re.search(r'"MorphToR6"', raw):
+            # Any avatar-type property that is not plainly R15 fails (PlayerChoice lets players
+            # pick R6). Fails closed: a value this cannot read (e.g. split across lines) fails too.
+            key = AVATAR_KEY_RE.search(raw)
+            if key and not AVATAR_R15_RE.match(key.group(1).strip()):
                 out.append(Violation(r, i, "r6-avatar", raw))
 
 

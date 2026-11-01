@@ -26,20 +26,27 @@ evidence.
 1. `list_roblox_studios`. Pick the `studio_id` whose place name matches the slug the caller named.
    If zero or more than one match, stop and report; do not guess.
 2. `get_studio_state`. If already in play mode, `start_stop_play` to stop first.
-3. `start_stop_play` (start). Wait ~3 s. `execute_luau datamodel_type="Server"`:
+3. `start_stop_play` (start; solo). Wait ~8 s. `execute_luau datamodel_type="Server"`:
    `print("[PFS-MARK] boot", tostring(game:GetService("ServerScriptService"):GetAttribute("BuildHealth")))`.
-4. Run the steps in the §3 table in order. Every step is an `execute_luau` on `Server` (or
-   `Client` for HUD reads) that ends with `print("[PFS-MARK] <step> <ok|fail> <detail>")`. Wrap
-   each step body in `pcall` and print `fail` with the error string; `tostring()` every value.
-5. For the late-joiner and theft steps, prefer a second Studio client via the caller's
-   instructions; if unavailable, simulate server-side (`TheftService` direct calls with a fake
-   thief UserId from `GameConfig.TEST_USER_IDS`) and mark the step `ok (simulated)`.
+4. Run the steps in the §3 table in order. Read and set up live state only through
+   `game:GetService("ServerStorage").PFS_TestHook:Invoke(name, ...)`. A `require(service)` from
+   `execute_luau` is a fresh copy with no live state. Drive gameplay with real client inputs:
+   `character_navigation`, `prompt:InputHoldBegin()`/`InputHoldEnd()`, HUD buttons and remotes on
+   `Client`. Each step ends with `print("[PFS-MARK] <step> <ok|fail> <detail>")` unless the game
+   prints the marker itself. Wrap each step body in `pcall` and print `fail` with the error
+   string; `tostring()` every value.
+5. Theft, defense, mid-carry leave and late-joiner need real extra players. Use SKILL §2's
+   "Two or more players" (Server & Clients, count 2, computer-use for Play / Add Clients /
+   End Session) and the §3 rows. Never mark a step `ok` without a real second Player; if the
+   multi-client session cannot start, mark the step `fail <reason>`.
 6. After the last step: `get_console_output` and keep every `[PFS-MARK]` line plus every line
    containing `error`, `Error`, `warn`, or `Infinite yield`. If a step's `execute_luau` returned
    "timed out", read the console before re-running it.
 7. `screen_capture` once per HUD state the caller asked for (default: idle HUD, shop open,
-   lock-alarm, rebirth modal). Note the viewport size used.
-8. `start_stop_play` (stop). Confirm with `get_studio_state`.
+   lock-alarm, rebirth toast). Note the viewport size used.
+8. Solo: `start_stop_play` (stop). Multi-client: main window Test → End Session. Confirm with
+   `get_studio_state` on the main window, and confirm no extra `RobloxStudioBeta` windows remain
+   ("Server - Roblox Studio" / "Place1 - Roblox Studio").
 9. Return the report below as your final message. The caller saves it to
    `docs/checkins/exports/regression-<slug>-<YYYY-MM-DD>.md`; you do not write files.
 

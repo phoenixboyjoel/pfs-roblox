@@ -8,11 +8,15 @@
 --   Responsive.safeInsets()    { top, bottom, left, right } in pixels: GuiService:GetGuiInset
 --                              plus a 5% console safe area, plus a touch bottom gutter
 --   Responsive.onChanged(fn)   fires with the new class whenever the viewport or input changes
+--                              the device CLASS (not on every resize)
+--   Responsive.onResize(fn)    fires with the viewport size on every size change (size-based
+--                              layout such as Modal.fit; the camera starts near 0×0 on join)
 --   Responsive.minHit()        44 px (Forge QC axis B)
 --   Responsive.textSize(key)   Theme size clamped per class (never below 14)
 --   Responsive.isTenFoot()
 --
--- Pure reads; nothing is created until `onChanged` is first called (one ViewportSize connection).
+-- Pure reads; nothing is created until `onChanged` or `onResize` is first called (one
+-- ViewportSize connection, shared).
 
 local GuiService = game:GetService("GuiService")
 local UserInputService = game:GetService("UserInputService")
@@ -50,6 +54,7 @@ local TEXT_FLOOR: { [DeviceClass]: number } = {
 }
 
 local changed = Signal.new() :: Signal.Signal<DeviceClass>
+local resized = Signal.new() :: Signal.Signal<Vector2>
 local current: DeviceClass? = nil
 local wired = false
 
@@ -100,6 +105,12 @@ local function refresh()
 	end
 end
 
+local function onViewport()
+	-- Class first: onResize callbacks run immediately and read Responsive.class().
+	refresh()
+	resized:Fire(viewport())
+end
+
 local function wire()
 	if wired then
 		return
@@ -107,14 +118,14 @@ local function wire()
 	wired = true
 	local camera = Workspace.CurrentCamera
 	if camera then
-		camera:GetPropertyChangedSignal("ViewportSize"):Connect(refresh)
+		camera:GetPropertyChangedSignal("ViewportSize"):Connect(onViewport)
 	end
 	Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
 		local cam = Workspace.CurrentCamera
 		if cam then
-			cam:GetPropertyChangedSignal("ViewportSize"):Connect(refresh)
+			cam:GetPropertyChangedSignal("ViewportSize"):Connect(onViewport)
 		end
-		refresh()
+		onViewport()
 	end)
 	UserInputService.LastInputTypeChanged:Connect(refresh)
 end
@@ -214,6 +225,17 @@ function Responsive.onChanged(fn: (class: DeviceClass) -> ()): Signal.Connection
 	wire()
 	local connection = changed:Connect(fn)
 	task.defer(fn, Responsive.class())
+	return connection
+end
+
+-- Fires `fn(viewport)` on every viewport size change (window resize, rotation, the camera's
+-- first real size after join), plus once deferred. Returns the connection.
+function Responsive.onResize(fn: (viewport: Vector2) -> ()): Signal.Connection
+	wire()
+	local connection = resized:Connect(fn)
+	task.defer(function()
+		fn(viewport())
+	end)
 	return connection
 end
 

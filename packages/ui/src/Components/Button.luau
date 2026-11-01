@@ -1,7 +1,8 @@
 --!strict
--- Button: the one tappable control. Explicit text size, min 44 px on the short axis, press
--- scale tween, affordable pulse, disabled state, gamepad selectable, sound hook. No hover-only
--- behavior (touch has no hover); hover only brightens, it never reveals anything.
+-- Button: the one tappable control. Explicit text size that steps down to fit one line (never
+-- above the requested size, never below the class floor; Theme rule: no TextScaled), min 44 px
+-- on the short axis, press scale tween, affordable pulse, disabled state, gamepad selectable,
+-- sound hook. No hover-only behavior (touch has no hover); hover only brightens.
 --
 --   local root, trove = Button.new({
 --       text = "BUY", variant = "accent", size = UDim2.fromOffset(160, 48),
@@ -100,7 +101,9 @@ function Button.new(props: Props): (TextButton, Trove.Trove)
 	button.BackgroundColor3 = colors.base
 	button.BorderSizePixel = 0
 	button.Text = if props.icon then `{props.icon} {props.text or ""}` else (props.text or "")
-	button.TextSize = Responsive.textSize((props.textSize or "md") :: Theme.SizeKey)
+	local maxTextSize = Responsive.textSize((props.textSize or "md") :: Theme.SizeKey)
+	local minTextSize = math.min(Responsive.textSize("xs"), maxTextSize)
+	button.TextSize = maxTextSize
 	button.TextScaled = false
 	button.TextWrapped = false
 	button.TextTruncate = Enum.TextTruncate.AtEnd
@@ -127,10 +130,75 @@ function Button.new(props: Props): (TextButton, Trove.Trove)
 	scale.Scale = 1
 	scale.Parent = button
 
+	-- Shrink to fit instead of truncating ("LOCK 01:00" did not fit the 104 px action-bar button
+	-- at 16, 2026-11-01 playtest T5). TextFits/TextBounds update synchronously and include
+	-- UIPadding, but before the first layout TextFits can read true and flip to false later, so a
+	-- TextFits change also shrinks. shrinkToFit only steps down, so the handlers cannot oscillate.
+	-- Size changes re-fit once they settle (0.2 s after the last one), so UIScale tweens (press,
+	-- Panel pop) that move AbsoluteSize every frame cost one fit, not one per frame; meanwhile a
+	-- narrower size still shrinks at once through the TextFits handler.
+	local pendingFit: thread? = nil
+	local function shrinkToFit()
+		local size = button.TextSize
+		while not button.TextFits and size > minTextSize do
+			size -= 1
+			button.TextSize = size
+		end
+	end
+	local function fitText()
+		button.TextSize = maxTextSize
+		shrinkToFit()
+	end
+	trove:Connect(button:GetPropertyChangedSignal("Text"), fitText)
+	trove:Connect(button:GetPropertyChangedSignal("AbsoluteSize"), function()
+		if pendingFit then
+			task.cancel(pendingFit)
+		end
+		pendingFit = task.delay(0.2, function()
+			pendingFit = nil
+			fitText()
+		end)
+	end)
+	trove:Add(function()
+		if pendingFit then
+			task.cancel(pendingFit)
+			pendingFit = nil
+		end
+	end)
+	trove:Connect(button:GetPropertyChangedSignal("TextFits"), function()
+		if not button.TextFits then
+			shrinkToFit()
+		end
+	end)
+	fitText()
+
+	-- Every background tween goes through tweenColor so a state change can cancel it: a release
+	-- tween back to the variant color that is still running when the button is disabled would
+	-- otherwise land after the disabled look (green "LOCKED" / orange "REBIRTH 2" with grey text).
+	local colorTween: Tween? = nil
+	local function tweenColor(info: TweenInfo, color: Color3)
+		if colorTween then
+			colorTween:Cancel()
+		end
+		colorTween = Theme.tween(button, info, { BackgroundColor3 = color })
+	end
+	local function applyLook(disabled: boolean)
+		if colorTween then
+			colorTween:Cancel()
+			colorTween = nil
+		end
+		setDisabledLook(button, stroke, disabled, colors)
+		if disabled and scale.Scale ~= 1 then
+			-- Disabled between press and release: MouseButton1Up is gated on enabled, so restore
+			-- the press scale here (a new tween on Scale replaces the running press tween).
+			Theme.tween(scale, Theme.tweens.release, { Scale = 1 })
+		end
+	end
+
 	local enabled = props.enabled ~= false
 	button:SetAttribute("Enabled", enabled)
 	button:SetAttribute("Variant", variant)
-	setDisabledLook(button, stroke, not enabled, colors)
+	applyLook(not enabled)
 
 	local pulseTween: Tween? = nil
 
@@ -140,12 +208,12 @@ function Button.new(props: Props): (TextButton, Trove.Trove)
 
 	trove:Connect(button.MouseEnter, function()
 		if isEnabled() then
-			Theme.tween(button, Theme.tweens.fast, { BackgroundColor3 = colors.hover })
+			tweenColor(Theme.tweens.fast, colors.hover)
 		end
 	end)
 	trove:Connect(button.MouseLeave, function()
 		if isEnabled() then
-			Theme.tween(button, Theme.tweens.fast, { BackgroundColor3 = colors.base })
+			tweenColor(Theme.tweens.fast, colors.base)
 		end
 	end)
 	trove:Connect(button.SelectionGained, function()
@@ -159,13 +227,13 @@ function Button.new(props: Props): (TextButton, Trove.Trove)
 	trove:Connect(button.MouseButton1Down, function()
 		if isEnabled() then
 			Theme.tween(scale, Theme.tweens.press, { Scale = 0.94 })
-			Theme.tween(button, Theme.tweens.press, { BackgroundColor3 = colors.pressed })
+			tweenColor(Theme.tweens.press, colors.pressed)
 		end
 	end)
 	trove:Connect(button.MouseButton1Up, function()
 		if isEnabled() then
 			Theme.tween(scale, Theme.tweens.release, { Scale = 1 })
-			Theme.tween(button, Theme.tweens.fast, { BackgroundColor3 = colors.base })
+			tweenColor(Theme.tweens.fast, colors.base)
 		end
 	end)
 	trove:Connect(button.Activated, function()
@@ -187,7 +255,7 @@ function Button.new(props: Props): (TextButton, Trove.Trove)
 
 	-- Attribute-driven state so callers can flip it without holding the closure.
 	trove:Connect(button:GetAttributeChangedSignal("Enabled"), function()
-		setDisabledLook(button, stroke, not isEnabled(), colors)
+		applyLook(not isEnabled())
 		if not isEnabled() and pulseTween then
 			pulseTween:Cancel()
 			pulseTween = nil
