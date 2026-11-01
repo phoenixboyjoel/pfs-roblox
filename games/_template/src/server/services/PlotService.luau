@@ -113,8 +113,11 @@ end
 local function buildPlot(index: number, parent: Instance): Model
 	local angle = (index - 1) / GameConfig.game.serverSize * math.pi * 2
 	local center = Vector3.new(math.cos(angle) * PLOT_RADIUS, 1.5, math.sin(angle) * PLOT_RADIUS)
-	-- Face the plaza: door on the side nearest the origin.
-	local plotCFrame = CFrame.lookAt(center, Vector3.new(0, center.Y, 0))
+	-- Face the plaza: the plot is built with local +Z as its front (fences, door, spawn, sign;
+	-- slots fill from the back). CFrame.lookAt points -Z at its target, so look AWAY from the
+	-- origin to put +Z, and the door, on the side nearest the plaza.
+	local outward = Vector3.new(center.X, 0, center.Z)
+	local plotCFrame = CFrame.lookAt(center, center + outward)
 
 	local model = Instance.new("Model")
 	model.Name = `Plot{index}`
@@ -185,6 +188,9 @@ local function buildPlot(index: number, parent: Instance): Model
 		local attachment = Instance.new("Attachment")
 		attachment.Name = "ItemAttachment"
 		attachment.Position = Vector3.new(0, SLOT_PAD.Y / 2 + 1.2, 0)
+		-- Creatures face their model's -Z; turn the attachment so they face the plot's front
+		-- (+Z: the door and the plaza) instead of the back wall.
+		attachment.Orientation = Vector3.new(0, 180, 0)
 		attachment.Parent = pad
 		pad.Parent = slots
 	end
