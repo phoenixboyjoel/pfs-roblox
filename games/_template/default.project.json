@@ -1,6 +1,6 @@
 {
   "name": "pfs-template",
-  "emitLegacyScripts": false,
+  "emitLegacyScripts": true,
   "tree": {
     "$className": "DataModel",
     "ReplicatedStorage": {
