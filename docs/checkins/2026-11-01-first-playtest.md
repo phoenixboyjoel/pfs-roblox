@@ -37,6 +37,23 @@ Rojo had never connected. Two blockers, in order:
 
 Why three steps could not run: Studio MCP drives one client, and `execute_luau` on the Server datamodel gets its **own require cache**. Requiring a service returns a fresh copy with no live state. I reproduced this myself: 1 player in the server and Plot1 owned, but `GameState.allRuntimes()` returned 0. So TheftService, a mid-carry kick and a second player cannot be driven the way SKILL.md §3 describes (T2).
 
+### Follow-up run (same day, after T2): the four missing steps pass
+
+Setup: Server & Clients with 2 clients, started from Studio's UI. The MCP sees one Server instance and one instance per client. A Studio-only `ServerStorage.PFS_TestHook` handled setup and live reads (core `TestHooks` `3761802`, template `TestHarness` `456b2e5`). Gameplay used real client inputs: `character_navigation`, then `StealPrompt` / `DeliverPrompt` via `InputHoldBegin`/`InputHoldEnd`.
+
+| Step | Driven by | Marker (verbatim, server console) | Mode |
+|---|---|---|---|
+| theft-cycle | hook `give(-2, button_beetle)` + `age(-2, 25)`; Player1 walks to Plot2 Slot1, holds StealPrompt; walks home at the server-set 9.6 WalkSpeed; DeliverPrompt | `theftstart ok button_beetle from plot2` · `theft ok button_beetle slot1` | real, 2 clients |
+| defense | steal again; Player2 walks into Player1 | `defense ok Player2 caught Player1` (item back in Player2's Slot1) | real |
+| mid-action-leave | steal a third time (`thefts24h` 2 → 3), victim moved away, `Player1:Kick()` from Server | `leave ok item returned` (item back in Slot1) | real |
+| late-joiner | > 60 s in, Server window Test → Add Clients | `latejoin ok Player3 plot1` (Plot1, freed by the kick, reassigned; client has 6 `PFS_*` GUIs ×1, HUD cash 50, 15 remotes, ClientBootstrap ×1) | real |
+
+Combined with the first run, 9 of 10 marker steps have now passed on real paths. Still open:
+- **data:** mock store only (T10).
+- **console:** the 13 Studio API-access errors.
+
+Neither run covered every step in one session, so this is not yet a single green nightly.
+
 **Console (post-play, session 1).**
 - All 13 errors are Studio API-access denials: 1 is ProfileStore's `SetAsync` probe; 12 are the `PFS_LB_Cash` leaderboard's `UpdateAsync` / `GetSortedAsync`, about every 60 s.
 - The 21 warns are: placeholder product ids and `groupId 0` (expected in the template), the leaderboard failures, `rbxassetid://203785492` failing ×5 (T9), and Roblox's double-run warning for the client `Bootstrap` (T1).
@@ -57,7 +74,7 @@ All are saved under `~/.claude/projects/C--PFS-projects-pfs-roblox--claude-workt
 | # | Pri | Finding | Evidence |
 |---|---|---|---|
 | T1 | ~~P1~~ fixed `ed80f74` | Client `Bootstrap` runs twice. Effects: two copies of every PFS GUI, and a duplicate `PFS_Ready` that flags the real player in AntiExploit on every join. **Fixed:** `emitLegacyScripts: true`. A re-run in Studio showed ClientBootstrap started ×1, no RunContext warning, one copy of each `PFS_*` GUI, and 0 AntiExploit flags. | `default.project.json:3` `emitLegacyScripts: false` makes `Bootstrap.client.luau` a `RunContext=Client` Script under StarterPlayerScripts; Roblox warns it "will run multiple times"; `[PFS][ClientBootstrap] started` printed twice (seen in my own console read) |
-| T2 | P1 | The regression cannot cover theft, defense, mid-carry leave or late-join. It needs a Studio-only test hook inside the game's own VM, or a multi-client local-server run. | require-cache reproduction above; SKILL §3 "call ShopService buy" from Server cannot work |
+| T2 | ~~P1~~ fixed `3761802` `456b2e5` `bfbef57` | The regression cannot cover theft, defense, mid-carry leave or late-join. It needs a Studio-only test hook inside the game's own VM, or a multi-client local-server run. **Fixed:** `PFS_TestHook` plus a Server & Clients session; all four steps pass (follow-up run above). The recipe and playtester procedure are updated. | require-cache reproduction above; SKILL §3 "call ShopService buy" from Server cannot work |
 | T3 | P2 | The plot door faces away from the plaza. | `PlotService.luau:117` aims the plot's −Z at the origin; `:163` places the door at +Z (Plot1 door at x=100, floor centre x=78) |
 | T4 | P2 | The shop modal is clipped at desktop 1126×764: card text cut to "G…", buy buttons cut off. QC-B fail; phone is untested and is likely worse. | ScreenCapture_5 |
 | T5 | P2 | HUD labels: "LOCK…" truncated in a 104×44 button; "REBIRTH 2" and "LOCKED" are low-contrast. | ScreenCapture_1–5 |
@@ -67,8 +84,9 @@ All are saved under `~/.claude/projects/C--PFS-projects-pfs-roblox--claude-workt
 | T9 | P3 | `rbxassetid://203785492` fails ("asset type does not match"). It is not referenced in the repo, so it comes from place content outside Rojo's tree. | grep: no match; fails in edit and play |
 | T10 | P3 | Real persistence is untested. It needs "Enable Studio Access to API Services" on a test universe (Joel's settings change), or a Console gate that discounts `StudioAccessToApisNotAllowed` while access is off. | data and console steps above |
 | T11 | P3 | Plain `rbx_check` skips `games/_*`, so the only game in the repo is never built or type-checked by default. | `rbx_check.sh:80-82`; summary said `SKIP rojo build — no games` |
-| T12 | doc | SKILL §3 table: the first rebirth costs `rebirthCost(0)` = 500K, not `rebirthCost(1)`, and the Server-driven steps need rewriting for T2. | marker run |
+| T12 | ~~doc~~ fixed `bfbef57` | SKILL §3 table: the first rebirth costs `rebirthCost(0)` = 500K, not `rebirthCost(1)`, and the Server-driven steps need rewriting for T2. | marker run |
 | T13 | P2 | The R15-only safety gate misses `"GameSettingsAvatar": "PlayerChoice"`: it matches a literal `"R6"` or an `AvatarType` key, but the template uses `GameSettingsAvatar`. Not exploited today, since the value is `R15`. | `scripts/checks/safety_gate.py:269`; flagged by `luau-reviewer` on `f8e80d4` (PASS, 0 blocking) |
+| T14 | P3 | In a Server & Clients session the `join` marker reads `join ok 0 players`. It fires on a fixed 6 s timer after Bootstrap, before any client connects, so it proves nothing about joins there. | follow-up run server console |
 
 ## Not verified
 
