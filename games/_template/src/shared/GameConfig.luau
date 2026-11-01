@@ -249,8 +249,12 @@ GameConfig.theft = {
 GameConfig.movement = {
 	baseWalkSpeed = 16,
 	speedCoilWalkSpeed = 24,
-	-- Allowed overshoot of the intended speed before a sample window counts as speeding.
+	-- Allowed overshoot of the intended speed before a sample window counts as speeding
+	-- (everyone's AntiExploit movement watch).
 	tolerance = 1.5,
+	-- Tighter overshoot for carriers (TheftService): 24 × carrySpeedMult 0.6 × 1.2 = 17.3 studs/s
+	-- for a Speed Coil carrier, about a victim's own walk speed (verification P2).
+	carrierTolerance = 1.2,
 }
 
 GameConfig.economy = {
@@ -345,6 +349,15 @@ local products: { Products.Product } = {
 }
 
 GameConfig.products = Products.define({ passes = passes, products = products })
+
+-- Developer product ids that were deliberately removed from the catalog. A receipt for one of
+-- these is acknowledged (with an ERROR log) so it cannot retry forever. Any OTHER id missing
+-- from the catalog (version rollout, mistyped id) always gets NotProcessedYet so a real
+-- purchase is never lost (verification 2026-11-01, P0-3 P2). Add an id here only after its
+-- product is off sale and every live server runs a build without it.
+GameConfig.monetization = {
+	retiredProductIds = {} :: { number },
+}
 
 GameConfig.codes = {
 	{ code = "WELCOME", reward = { cash = 1000 }, maxUses = 100000 },

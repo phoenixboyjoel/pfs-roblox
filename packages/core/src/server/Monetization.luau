@@ -13,9 +13,10 @@
 --     in memory and only waits for the save).
 --   * `forgetReceipt` runs only when the grant DEFINITIVELY failed (policy block, no handler,
 --     hook returned false/errored). Never after a success, never because the player left.
---   * Unknown product ids: NotProcessedYet at most UNKNOWN_PRODUCT_RETRIES times per receipt
---     (in-memory, per server), then a logged ERROR and PurchaseGranted so a retired product
---     cannot become a permanent retry loop (review P2-7).
+--   * Unknown product ids: always NotProcessedYet (a newer build or a mistyped id must never
+--     lose a real purchase), logged as ERROR once per receipt per server. Only ids on
+--     `monetization.retiredProductIds` in GameConfig are acknowledged, with an ERROR log
+--     (verification 2026-11-01, P0-3 P2; Receipts.unknownProductDecision).
 --   * Gamepass ownership: one `UserOwnsGamePassAsync` per player per pass per session, cached,
 --     refreshed on PromptGamePassPurchaseFinished and recorded in profile.Data.Passes.
 --   * PolicyService paid-random gate fails CLOSED (restricted) when the API errors.
@@ -27,6 +28,7 @@ local PolicyService = game:GetService("PolicyService")
 local RunService = game:GetService("RunService")
 
 local Receipts = require(ReplicatedStorage.PFS.Shared.Receipts)
+local Config = require(ReplicatedStorage.PFS.Shared.Config)
 
 local Monetization = {}
 
@@ -117,7 +119,6 @@ local TAG = "Monetization"
 -- saves are async). 10 x 0.5s = 5s; Roblox retries the receipt if we return NotProcessedYet.
 local PERSIST_WAIT_TICKS = 10
 local PERSIST_WAIT_STEP = 0.5
-local UNKNOWN_PRODUCT_RETRIES = 3
 local AD_REWARD_CHANNEL: Enum.ProductPurchaseChannel? = (function()
 	local okEnum, value = pcall(function()
 		return (Enum :: any).ProductPurchaseChannel.AdReward
@@ -137,7 +138,8 @@ local policyCache: { [Player]: { [string]: any } } = {}
 local policyInflight: { [Player]: boolean } = {}
 -- Receipts being processed right now (closes the re-entrancy window inside one server).
 local inflightReceipts: { [string]: boolean } = {}
--- purchaseId -> NotProcessedYet answers given for an unknown product id (per server).
+-- purchaseId -> NotProcessedYet answers given for an unknown product id (per server; only
+-- used to log the ERROR once per receipt instead of on every retry).
 local unknownReceiptTries: { [string]: number } = {}
 -- Optional default grant when a product has no onPurchase; games set it from their
 -- economy service (`Monetization.setDefaultGrant`).
@@ -661,23 +663,26 @@ function Monetization.processReceipt(receipt: ReceiptInfo): Enum.ProductPurchase
 	local key = receiptKey(receipt)
 	local product = cat.byProductId[receipt.ProductId]
 	if product == nil then
+		local retired = Config.get("monetization.retiredProductIds")
+		if Receipts.unknownProductDecision(receipt.ProductId, retired) == "acknowledge" then
+			d.Log.error(TAG, "receipt for RETIRED product id; acknowledging, nothing granted", {
+				productId = receipt.ProductId,
+				id = key,
+				playerId = receipt.PlayerId,
+			})
+			unknownReceiptTries[key] = nil
+			return Granted
+		end
 		local tries = (unknownReceiptTries[key] or 0) + 1
 		unknownReceiptTries[key] = tries
-		if tries <= UNKNOWN_PRODUCT_RETRIES then
-			d.Log.warn(
-				TAG,
-				"receipt for unknown product id",
-				{ productId = receipt.ProductId, id = key, tries = tries }
-			)
-			return NotYet
+		if tries == 1 then
+			d.Log.error(TAG, "receipt for unknown product id; NotProcessedYet until catalogued", {
+				productId = receipt.ProductId,
+				id = key,
+				playerId = receipt.PlayerId,
+			})
 		end
-		d.Log.error(TAG, "unknown product id after retries; acknowledging receipt", {
-			productId = receipt.ProductId,
-			id = key,
-			playerId = receipt.PlayerId,
-		})
-		unknownReceiptTries[key] = nil
-		return Granted
+		return NotYet
 	end
 	local player = Players:GetPlayerByUserId(receipt.PlayerId)
 	if player == nil then

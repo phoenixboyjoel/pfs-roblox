@@ -13,14 +13,24 @@
 --     unless they stole in the last `underdogForfeitHours`.
 --   * Mid-action leave: a carrier leaving/dying returns the item to the victim (slot, else
 --     pocket); a victim leaving reclaims a carried item into their pocket before their save.
---   * Speed: carriers are re-slowed at 10 Hz and dropped when the server-sampled path speed
---     exceeds base × carrySpeedMult × movement.tolerance; distance checks use AntiExploit's
---     position history (wasNear), not the client position at request time.
+--   * Speed: carriers are dropped when the server-sampled path speed exceeds
+--     base × carrySpeedMult × movement.carrierTolerance for two consecutive ~1 s windows
+--     (Movement.sustainedExceeded; replication stalls up to 1 s are credited back). The carry
+--     ring is seeded with the pad position at steal time, and deliver enforces a minimum
+--     travel time from that pad (Movement.reachable), so "steal, teleport home" is caught even
+--     if no sample lands between the two (verification 2026-11-01, P0-1 #1).
+--   * Fly/hover: owner touch is judged on X/Z with an 8-stud vertical allowance, and a carrier
+--     more than 12 studs above the ground for over 1 s is dropped (P0-1 #2).
+--   * WalkSpeed is set by the server on carry start/end only. Client writes to WalkSpeed do not
+--     replicate, so the server can neither see nor undo them; the position checks above are the
+--     real defence. Distance checks use AntiExploit's position history (wasNear), not the
+--     client position at request time.
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerScriptService = game:GetService("ServerScriptService")
+local Workspace = game:GetService("Workspace")
 
 local Shared = ReplicatedStorage.PFS.Shared
 local AnalyticsEvents = require(Shared.AnalyticsEvents)
@@ -51,14 +61,25 @@ local TAG = "Theft"
 local DAY = 24 * 3600
 local CARRY_OFFSET = CFrame.new(0, 3.2, 0)
 local TOUCH_COOLDOWN = 0.5
--- Carrier speed ring: 5 samples at 10 Hz ≈ 0.4–0.5 s window.
-local CARRY_RING = 5
+-- Carrier speed ring: 10 samples at 10 Hz ≈ 0.9–1.0 s window (P0-1 #3).
+local CARRY_RING = 10
+-- Owner touch: horizontal radius and vertical allowance (P0-1 #2).
+local TOUCH_RADIUS_XZ = 4.5
+local TOUCH_MAX_DY = 8
+-- Hover drop: root more than HOVER_MAX_HEIGHT studs above the ground below it for longer than
+-- HOVER_MAX_SECONDS. A standing root is ~3 studs up and a default jump peaks near 10.
+local HOVER_MAX_HEIGHT = 12
+local HOVER_MAX_SECONDS = 1
+local HOVER_RAY_LENGTH = 200
 
 local deps: Deps? = nil
 local started = false
 local promptsBound: { [Instance]: boolean } = {}
 local lastTouch: { [Player]: number } = {}
 local carryRings: { [Player]: { Movement.Sample } } = {}
+-- Consecutive over-limit carry windows (Movement.sustainedExceeded) and hover start times.
+local carryStreaks: { [Player]: number } = {}
+local hoverSince: { [Player]: number } = {}
 -- "thiefId:victimId" -> os.time() of the last newbie currency grab (per-pair cooldown).
 local newbieGrabs: { [string]: number } = {}
 
@@ -153,6 +174,9 @@ type Carry = {
 	fromUserId: number,
 	fromPlot: number,
 	model: Model,
+	-- os.clock() and pad position at steal time (deliver's minimum travel time, P0-1 #1).
+	startedAt: number,
+	fromPos: Vector3,
 }
 
 local function attachCarry(player: Player, model: Model)
@@ -200,6 +224,8 @@ local function clearCarry(thief: Player): Carry?
 	local carry = rt.carrying :: Carry
 	rt.carrying = nil
 	carryRings[thief] = nil
+	carryStreaks[thief] = nil
+	hoverSince[thief] = nil
 	carry.model:Destroy()
 	GameState.applyWalkSpeed(thief)
 	return carry
@@ -456,9 +482,22 @@ local function steal(thief: Player, plotIndex: number, slot: number)
 		return
 	end
 	local model = GameState.buildItemModel(item)
-	thiefRt.carrying =
-		{ item = item, fromUserId = victim.UserId, fromPlot = plotIndex, model = model }
-	carryRings[thief] = {}
+	local startedAt = os.clock()
+	local fromPos = pad.Position
+	thiefRt.carrying = {
+		item = item,
+		fromUserId = victim.UserId,
+		fromPlot = plotIndex,
+		model = model,
+		startedAt = startedAt,
+		fromPos = fromPos,
+	}
+	-- Seed with the pad: a teleport home on the next frame is then inside the first judged
+	-- window instead of before it (P0-1 #1).
+	carryRings[thief] =
+		{ { x = fromPos.X, y = fromPos.Y, z = fromPos.Z, t = startedAt, since = startedAt } }
+	carryStreaks[thief] = 0
+	hoverSince[thief] = nil
 	attachCarry(thief, model)
 	GameState.applyWalkSpeed(thief)
 	d.DataService.update(thief, function(raw)
@@ -488,6 +527,14 @@ local function steal(thief: Player, plotIndex: number, slot: number)
 	IncomeService.pushState(victim)
 end
 
+-- Carrier speed ceiling: base × carrySpeedMult × carrierTolerance (1.2: a Speed Coil carrier
+-- may move at most 24 × 0.6 × 1.2 = 17.3 studs/s).
+local function carrierMaxSpeed(thief: Player): number
+	return GameState.baseWalkSpeed(thief)
+		* GameConfig.theft.carrySpeedMult
+		* GameConfig.movement.carrierTolerance
+end
+
 local function deliver(thief: Player, slot: number)
 	local d = requireDeps()
 	local rt = GameState.runtime(thief)
@@ -505,6 +552,29 @@ local function deliver(thief: Player, slot: number)
 			thief,
 			{ text = "Deliver it at your own base.", kind = "warning", seconds = 2 }
 		)
+		return
+	end
+	-- Minimum travel time from the pad (independent of sample timing). Slack = the deliver
+	-- radius above + the steal radius, so an honest carrier at full speed always passes.
+	local elapsed = os.clock() - carry.startedAt
+	local fp, fl = carry.fromPos, floor.Position
+	if
+		not Movement.reachable(
+			{ x = fp.X, y = fp.Y, z = fp.Z },
+			{ x = fl.X, y = fl.Y, z = fl.Z },
+			elapsed,
+			carrierMaxSpeed(thief),
+			40 + GameConfig.theft.pickupDistance + 6
+		)
+	then
+		d.AntiExploit.flag(thief, "theft:deliver-fast", 10)
+		d.Log.warn(TAG, "delivered faster than possible", {
+			thief = thief.UserId,
+			elapsed = elapsed,
+			distance = math.floor((fl - fp).Magnitude),
+		})
+		returnToVictim(thief, "too fast")
+		Mark.ok("speeddrop", `{thief.Name} deliver {elapsed}`)
 		return
 	end
 	local placed = IncomeService.placeItem(thief, carry.item, slot)
@@ -616,14 +686,23 @@ local function bindDeliverPrompt(plotIndex: number)
 end
 
 -- Carrier tick at 10 Hz (one Heartbeat; only carriers are scanned):
---   * re-assert WalkSpeed (client-writable) to base × carrySpeedMult;
---   * server-sampled speed check: horizontal path speed over the last ~0.5 s above
---     base × carrySpeedMult × tolerance drops the item back to the victim and flags (P0-1);
---   * owner touch = drop.
-local function carrierMaxSpeed(thief: Player): number
-	return GameState.baseWalkSpeed(thief)
-		* GameConfig.theft.carrySpeedMult
-		* GameConfig.movement.tolerance
+--   * server-sampled speed check: horizontal path speed over the last ~1 s above
+--     carrierMaxSpeed for two consecutive windows drops the item back and flags (P0-1);
+--   * hover check: > HOVER_MAX_HEIGHT above the ground for > HOVER_MAX_SECONDS drops it;
+--   * owner touch (XZ radius + vertical allowance) = drop.
+-- There is deliberately no per-tick WalkSpeed write: the server's Humanoid.WalkSpeed only
+-- changes when the server writes it, so a per-tick "re-assert" would never fire against a
+-- client-side speed hack (verification P3).
+local function heightAboveGround(thief: Player, root: BasePart): number
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	local exclude: { Instance } = {}
+	if thief.Character then
+		table.insert(exclude, thief.Character)
+	end
+	params.FilterDescendantsInstances = exclude
+	local hit = Workspace:Raycast(root.Position, Vector3.new(0, -HOVER_RAY_LENGTH, 0), params)
+	return if hit then root.Position.Y - hit.Position.Y else HOVER_RAY_LENGTH
 end
 
 local function tickCarriers()
@@ -638,7 +717,6 @@ local function tickCarriers()
 		if thiefRoot == nil then
 			continue
 		end
-		GameState.applyWalkSpeed(thief)
 		local ring = carryRings[thief]
 		if ring == nil then
 			ring = {}
@@ -650,8 +728,12 @@ local function tickCarriers()
 			{ x = pos.X, y = pos.Y, z = pos.Z, t = now },
 			CARRY_RING
 		)
-		local exceeded, speed =
-			d.AntiExploit.speedExceeded(ring :: { Movement.Sample }, carrierMaxSpeed(thief))
+		local exceeded, streak, speed = Movement.sustainedExceeded(
+			ring :: { Movement.Sample },
+			carrierMaxSpeed(thief),
+			carryStreaks[thief] or 0
+		)
+		carryStreaks[thief] = streak
 		if exceeded then
 			d.AntiExploit.flag(thief, "theft:speed", 10)
 			d.Log.warn(TAG, "carrier too fast", {
@@ -663,12 +745,39 @@ local function tickCarriers()
 			Mark.ok("speeddrop", `{thief.Name} {math.floor(speed)}`)
 			continue
 		end
+		local hovering, since = Movement.hoverCheck(
+			hoverSince[thief],
+			heightAboveGround(thief, thiefRoot),
+			now,
+			HOVER_MAX_HEIGHT,
+			HOVER_MAX_SECONDS
+		)
+		if since ~= nil then
+			hoverSince[thief] = since
+		else
+			hoverSince[thief] = nil
+		end
+		if hovering then
+			d.AntiExploit.flag(thief, "theft:hover", 10)
+			d.Log.warn(TAG, "carrier hovering", { thief = thief.UserId })
+			returnToVictim(thief, "too high")
+			Mark.ok("hoverdrop", thief.Name)
+			continue
+		end
 		local victim = Players:GetPlayerByUserId(carry.fromUserId)
 		local victimRoot = if victim then rootOf(victim) else nil
 		if victimRoot == nil then
 			continue
 		end
-		if (thiefRoot.Position - victimRoot.Position).Magnitude <= 4.5 then
+		local tp, vp = thiefRoot.Position, victimRoot.Position
+		if
+			Movement.touching(
+				{ x = tp.X, y = tp.Y, z = tp.Z },
+				{ x = vp.X, y = vp.Y, z = vp.Z },
+				TOUCH_RADIUS_XZ,
+				TOUCH_MAX_DY
+			)
+		then
 			local last = lastTouch[thief] or 0
 			if now - last > TOUCH_COOLDOWN then
 				lastTouch[thief] = now
@@ -780,6 +889,8 @@ function TheftService.Start()
 		end
 		lastTouch[player] = nil
 		carryRings[player] = nil
+		carryStreaks[player] = nil
+		hoverSince[player] = nil
 	end)
 	local acc = 0
 	RunService.Heartbeat:Connect(function(dt: number)

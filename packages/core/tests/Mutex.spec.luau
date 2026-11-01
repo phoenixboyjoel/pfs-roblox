@@ -90,4 +90,72 @@ return Harness.suite({
 			Harness.eq(m.held, false)
 		end,
 	},
+	{
+		name = "nested acquire on the same thread errors instead of deadlocking",
+		fn = function()
+			local m = Mutex.new(task.spawn)
+			Harness.ok(m:acquire())
+			Harness.ok(m:heldByCurrent())
+			local ok, err = pcall(function()
+				return m:acquire()
+			end)
+			Harness.eq(ok, false)
+			Harness.ok(string.find(tostring(err), "re-entrant", 1, true) ~= nil, "message")
+			Harness.eq(m:waiting(), 0, "nothing queued behind itself")
+			m:release()
+			Harness.eq(m.held, false)
+			Harness.ok(m:acquire(), "still usable after the refused nested acquire")
+			m:release()
+		end,
+	},
+	{
+		name = "another thread still waits normally; ownership follows the hand-off",
+		fn = function()
+			local m = Mutex.new(task.spawn)
+			Harness.ok(m:acquire())
+			local ownedByWaiter = false
+			local done = false
+			task.spawn(function()
+				if m:acquire() then
+					ownedByWaiter = m:heldByCurrent()
+					m:release()
+				end
+				done = true
+			end)
+			Harness.eq(m:waiting(), 1)
+			Harness.eq(done, false)
+			m:release()
+			Harness.ok(done)
+			Harness.ok(ownedByWaiter, "waiter owns the lock after hand-off")
+			Harness.eq(m:heldByCurrent(), false)
+		end,
+	},
+	{
+		name = "DataService-style nested update fails fast and the outer update returns false",
+		fn = function()
+			-- Mirrors DataService.update: check heldByCurrent, acquire, xpcall(fn), release.
+			local m = Mutex.new(task.spawn)
+			local function update(fn: () -> ()): boolean
+				if m:heldByCurrent() then
+					error("nested update", 2)
+				end
+				if not m:acquire() then
+					return false
+				end
+				local ok = pcall(fn)
+				m:release()
+				return ok
+			end
+			local innerRan = false
+			local result = update(function()
+				update(function()
+					innerRan = true
+				end)
+			end)
+			Harness.eq(result, false)
+			Harness.eq(innerRan, false)
+			Harness.eq(m.held, false, "lock released")
+			Harness.ok(update(function() end), "next update runs")
+		end,
+	},
 })

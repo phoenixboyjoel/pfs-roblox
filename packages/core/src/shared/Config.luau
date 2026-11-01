@@ -67,6 +67,11 @@ Config.defaults = {
 		currencyJumpMultiplier = 25,
 		kickMessage = "Disconnected for suspicious activity.",
 	},
+	monetization = {
+		-- Product ids deliberately removed from the catalog; only these unknown-id receipts are
+		-- acknowledged (Monetization.processReceipt). Everything else unknown is retried.
+		retiredProductIds = {},
+	},
 	codes = {
 		attemptsPerMinute = 5,
 		storeName = "CodeRedeemCounts_v1",

@@ -395,8 +395,10 @@ local function placeCharacter(player: Player, character: Model)
 		task.defer(function()
 			if character.Parent ~= nil then
 				-- Server-initiated move: tell the movement watch so it is not a "teleport".
-				requireDeps().AntiExploit.expectTeleport(player, 1)
-				character:PivotTo(spawnPart.CFrame * CFrame.new(0, 3.5, 0))
+				local target = spawnPart.CFrame * CFrame.new(0, 3.5, 0)
+				-- The destination lets the watch check where they are when the window ends.
+				requireDeps().AntiExploit.expectTeleport(player, 1, target.Position)
+				character:PivotTo(target)
 			end
 		end)
 	end

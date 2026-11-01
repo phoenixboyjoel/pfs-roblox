@@ -499,7 +499,10 @@ function DataService.isLoaded(player: Player): boolean
 end
 
 -- Runs `fn(data)` under the player's mutex so two yielding services cannot interleave writes.
--- `fn` may yield, but must NOT call DataService.update for the same player (not re-entrant).
+-- `fn` may yield, but must NOT call DataService.update for the same player (not re-entrant):
+-- a nested call from inside `fn` raises an error at once instead of deadlocking the player's
+-- lock (and with it beforeRelease/EndSession). Inside an outer update that error is caught by
+-- the outer xpcall, logged, and the outer update returns false (verification 2026-11-01).
 -- Returns true when it ran and succeeded. Errors inside `fn` are logged and the lock is
 -- released. Returns false without running `fn` when the profile is gone (or goes while
 -- waiting for the lock).
@@ -509,6 +512,13 @@ function DataService.update(player: Player, fn: (data: ProfileData) -> ()): bool
 		return false
 	end
 	local lock = entry.lock
+	if lock:heldByCurrent() then
+		error(
+			`DataService.update: nested update for player {player.UserId} (not re-entrant; `
+				.. "mutate the outer update's data table instead)",
+			2
+		)
+	end
 	if not lock:acquire() then
 		return false
 	end

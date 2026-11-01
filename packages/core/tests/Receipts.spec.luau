@@ -59,4 +59,15 @@ return Harness.suite({
 			Harness.ok(ledger.a ~= nil and ledger.b ~= nil)
 		end,
 	},
+	{
+		name = "unknown product ids are retried unless explicitly retired",
+		fn = function()
+			Harness.eq(Receipts.unknownProductDecision(123, nil), "retry")
+			Harness.eq(Receipts.unknownProductDecision(123, {}), "retry")
+			Harness.eq(Receipts.unknownProductDecision(123, { 456 }), "retry")
+			Harness.eq(Receipts.unknownProductDecision(123, { 456, 123 }), "acknowledge")
+			-- Ids typed as strings in config still match.
+			Harness.eq(Receipts.unknownProductDecision(123, { "123" }), "acknowledge")
+		end,
+	},
 })

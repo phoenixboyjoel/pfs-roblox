@@ -79,6 +79,23 @@ function Receipts.prune(ledger: Ledger, max: number?)
 	end
 end
 
+-- Decision for a receipt whose product id is not in the catalog (verification 2026-11-01,
+-- P0-3 P2): "acknowledge" only when the id is on the game's explicit `retiredProductIds`
+-- list; otherwise "retry" (NotProcessedYet) forever, because the id may belong to a newer
+-- build or a mistyped catalog entry and acknowledging would lose a real purchase.
+export type UnknownDecision = "acknowledge" | "retry"
+
+function Receipts.unknownProductDecision(productId: number, retired: { any }?): UnknownDecision
+	if type(retired) == "table" then
+		for _, id in retired do
+			if tonumber(id) == productId then
+				return "acknowledge"
+			end
+		end
+	end
+	return "retry"
+end
+
 -- Writes `{ at, granted }` for `id` (keeps the original `at` when re-marking) and prunes.
 function Receipts.mark(ledger: Ledger, id: string, granted: boolean, now: number): Entry
 	local existing = ledger[id]

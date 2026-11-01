@@ -26,7 +26,8 @@ odds, timers, products and codes:
 | `items` | the roster: `key`, `name`, `rarity` (core `Rarity.tiers` name), `income`/s, `price`, `weight`, `luckAffected`, placeholder `shape` + `rgb`. Original names only (A-6). |
 | `spawn` | `itemPeriodSeconds` (belt roll), `restockSeconds` (synced Appointment), `restockMinRarity`, `beltPositions` |
 | `plot` / `lock` / `theft` / `economy` | slots per rebirth, `pocketMax` (24) + overflow refund, lock seconds, anti-grief knobs (`newbieMaxTake`, `newbieCooldownSeconds`, `underdogRatio` of the server median), rebirth cost curve, offline cap |
-| `movement` | `baseWalkSpeed` (= StarterPlayer.CharacterWalkSpeed), `speedCoilWalkSpeed`, `tolerance` for the server speed checks |
+| `movement` | `baseWalkSpeed` (= StarterPlayer.CharacterWalkSpeed), `speedCoilWalkSpeed`, `tolerance` (1.5, everyone's movement watch), `carrierTolerance` (1.2, carriers) |
+| `monetization` | `retiredProductIds`: the only unknown product ids whose receipts are acknowledged (with an ERROR log); every other unknown id gets NotProcessedYet |
 | `liveOps` | weekly AdminAbuse window in **UTC** (`weekdayUtc`, `startHourUtc`, `durationMinutes`); move the hour at each US DST change (comment in the file) |
 | `products` | pass/product ids from the Creator Hub (0 = placeholder; BuildHealth warns, and BLOCKS once `game.placeId` is set) |
 | `codes` | `{ code, reward = { cash = n } or { item = key, mutation = name }, maxUses, expiresAt }` |
@@ -88,7 +89,8 @@ Server services print `[PFS-MARK] <step> ok <detail>` at the moments the Studio 
 | `leave ok item returned` | carrier left mid-carry | kick the carrier from the Server datamodel |
 | `victimleft ok <item>` | the robbed owner left while their item was carried (item → their pocket before save) | kick the victim mid-carry |
 | `defense ok <victim> caught <thief>` | owner touched the carrier (drop) | owner walks into the carrier |
-| `speeddrop ok <thief> <speed>` | carrier exceeded base × carrySpeedMult × tolerance; item returned + flag | Server datamodel: set the carrier's `HumanoidRootPart.CFrame` forward 30 studs a few times while carrying |
+| `speeddrop ok <thief> <speed>` | carrier exceeded base × carrySpeedMult × carrierTolerance for two consecutive ~1 s windows, or delivered faster than the straight-line minimum from the pad (`deliver`); item returned + flag | Server datamodel: set the carrier's `HumanoidRootPart.CFrame` forward 30 studs a few times while carrying |
+| `hoverdrop ok <thief>` | carrier stayed > 12 studs above the ground for > 1 s; item returned + flag | Server datamodel: anchor the carrier's root 20 studs up for 2 s |
 | `newbiegrab ok <amount>` | currency grab from a newbie-aura victim (capped, 60 s per pair, counts toward 3/24 h) | steal from a fresh profile |
 | `pocketfull ok <item> refund <cash>` | an item fit neither a slot nor the pocket and was sold | `/pfs give` with a full base and 24 pocket items |
 | `rebirth ok x<mult>` | rebirth performed | REBIRTH button (`/pfs cash 1000000` first) or `/pfs rebirth` |

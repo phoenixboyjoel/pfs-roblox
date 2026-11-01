@@ -192,8 +192,10 @@ end
 -- One owner for Humanoid.WalkSpeed so the carry slowdown and the Speed Coil never overwrite each
 -- other (review P1-10). The un-slowed speed lives in the server-set `BaseWalkSpeed` Humanoid
 -- attribute (client attribute writes do not replicate); the effective speed is derived from it
--- and the runtime carry state on every call. TheftService re-asserts it at 10 Hz while carrying
--- because WalkSpeed itself is client-writable.
+-- and the runtime carry state on every call. It is written on carry start/end and base changes
+-- only: a client-side WalkSpeed write does not replicate, so the server's value never differs
+-- from what it last wrote and a periodic "re-assert" cannot undo a speed hack. TheftService's
+-- server-sampled position checks are the defence (verification 2026-11-01, P3).
 
 function GameState.humanoidOf(player: Player): Humanoid?
 	local character = player.Character
