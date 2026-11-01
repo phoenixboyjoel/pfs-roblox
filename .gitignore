@@ -1,0 +1,25 @@
+# raw copies of prior projects — reference only
+_import/
+# build outputs
+*.rbxl
+*.rbxlx
+build/
+sourcemap.json
+# tool state
+.rokit/
+toolbin/
+.luau/api-docs.json
+# secrets — never in the repo
+.env
+*.key
+.secrets/
+# analytics exports (large, personal)
+docs/checkins/exports/*.csv
+# os
+Thumbs.db
+.DS_Store
+roblox.yml
+# python
+__pycache__/
+*.pyc
+build/logs/

@@ -1,0 +1,139 @@
+---
+name: pfs-roblox-studio
+description: Use for any Roblox Studio, Rojo, Studio MCP, Luau build, playtest, QC or hotfix task in this repo. Covers build → sync → playtest → verify on the built-in Studio MCP, the nightly regression recipe, the QC checklist and the dated Learned rules that every past failure feeds.
+---
+
+# pfs-roblox-studio
+
+Operate the built-in Roblox Studio MCP (official "Roblox Studio" plugin) against this repo. Read
+`CLAUDE.md` and `docs/ARCHITECTURE.md` first. Code on disk is the only source of truth.
+
+## 0. Preconditions (every session)
+
+1. `rokit install` once per machine; `bash scripts/rbx_check.sh` is green on `main`.
+2. Studio is open on the target place with Assistant → … → Manage MCP Servers → "Enable Studio as
+   MCP server" on. The setting silently turns itself off after Studio updates; re-check it.
+3. `/mcp` shows the Roblox Studio server connected. On "unknown tool" errors, re-list the tools:
+   names have been renamed once (`run_code` → `execute_luau`, `insert_model` → `insert_asset`).
+4. `list_roblox_studios` → copy the `studio_id` whose place name matches `games/<slug>`. Put that
+   `studio_id` in every call. Two Studio windows open = double-check; wrong id edits the wrong place.
+5. `git status` clean or committed. There is no undo for MCP writes; `/rewind` does not reach Studio.
+
+## 1. Build → sync
+
+- Edit on disk under `games/<slug>/src/**` or `packages/**`. Never edit scripts in Studio.
+- `rojo serve games/<slug>/default.project.json` (default port 34872). One serve per machine; a
+  second serve on the same port collides and syncs the wrong project.
+- In Studio: Rojo plugin → Connect. Verify with `script_read` on a path you just changed; a stale
+  read means the plugin is disconnected, not that the file is wrong.
+- `multi_edit` is for emergency hotfixes only (ask-gated): one script per call, exact-string
+  matches, Edit datamodel. Mirror the same change to disk in the same turn or Rojo will revert it.
+- Map/geometry built by code only rebuilds when its root folder is absent. Delete the root in Edit
+  mode and replay, or Ctrl+S bakes the current workspace; editing the builder alone does nothing.
+
+## 2. Playtest recipe (manual drive)
+
+```
+start_stop_play            -- start; wait ~3 s for Bootstrap (BuildHealth attribute appears)
+execute_luau datamodel_type="Server"   print("[PFS-MARK] boot ok", ServerScriptService:GetAttribute("BuildHealth"))
+execute_luau datamodel_type="Server"   -- drive services directly; print one [PFS-MARK] per step
+character_navigation / user_keyboard_input / user_mouse_input   -- only for client-side flows
+get_console_output         -- grep [PFS-MARK] and "error"/"warn"; this is the evidence
+screen_capture             -- one per HUD state (phone + desktop viewport when checking UI)
+start_stop_play            -- stop; always stop before the next edit
+```
+
+- `execute_luau` with `datamodel_type="Edit"` runs in plugin context: no players, no running
+  services. Inspect a running server with `"Server"`, the local player with `"Client"`.
+- Print then read. A "request timed out" reply from `execute_luau` often ran anyway; recover output
+  with `get_console_output` before retrying, or you run the step twice.
+- `tostring()` every boolean and nil before concatenating into a print payload.
+- `subagent` (`explore` / `playtest`) is beta: 50 turns, daily cap, false passes, cannot do reflex
+  tasks, fails at camera tilting and UI role picks. Use it to explore; never as sole evidence.
+- Device checks: Studio Device emulator phone preset (`skill` tool: device simulation) + a
+  `screen_capture` at 390×844 and 1920×1080. UI that clips at phone width is a FAIL.
+
+## 3. Nightly regression (the `playtester` subagent runs this per live game)
+
+Each step prints `[PFS-MARK] <step> <ok|fail> <detail>`; missing marker = fail.
+
+| Step | Drive | Marker |
+|---|---|---|
+| join | start play; wait for `BuildHealth` attribute | `boot ok <health>` |
+| first-purchase | `execute_luau` Server: give cash via Admin, call ShopService buy for the cheapest spawn item | `purchase ok <item> <cash_after>` |
+| income | wait one `SPAWN_PERIOD`; read income/sec from profile | `income ok <value>` |
+| rebirth | set cash to `Economy.rebirthCost(1)`, call RebirthService | `rebirth ok <mult>` |
+| theft-cycle | second client or server-side simulated thief: lock down → pick up → carrier slowed → deliver | `theft ok` / `defense ok` |
+| lock | assert `Appointment.countdown` remaining > 0 after lock | `lock ok <remaining>` |
+| mid-action-leave | kick the carrier mid-carry (`player:Kick()` in Server); assert item returned/dropped, no error | `leave ok` |
+| late-joiner | add a second player after 60 s; assert plot assigned, HUD populated, remotes present | `latejoin ok` |
+| data | release + reload profile; assert cash/items/rebirth persisted (test universe DataStores) | `data ok` |
+| console | zero `error` lines, warn count ≤ 3 | `console ok <warns>` |
+| screenshot | one `screen_capture` per HUD state | file names in the report |
+
+Output: `docs/checkins/exports/regression-<slug>-<date>.md` with markers found/missing, console
+excerpt, screenshot list. Any missing marker is a ticket, not a note.
+
+## 4. QC checklist (condensed Forge rubric A–H; H gates ship)
+
+- **A Visual grammar** — palette from GameConfig, not default cyan/magenta/yellow; Lighting block
+  set (ClockTime ≠ 12, Ambient/Fog); ≥ 2 named competitor references in the Prototype Brief; themed
+  textures beyond `whitePixel.png`; two fonts (display + body) via `Font.fromEnum`; no neon walls.
+- **B UI / device** — every button ≥ 44 px on its short axis; text ≥ 14 / 18 (CTA) / 36 (currency);
+  `IgnoreGuiInset` handled; `TextScaled` + `UITextSizeConstraint` not fixed `TextSize`;
+  `ClipsDescendants` on every panel; one ZIndex ladder owned by `Components`; panels never cover
+  the HUD; no hover-only interactions; modals scale under 660 px wide.
+- **C First 60 s** — goal + threat visible at 0–3 s, first action by 10 s, first payout by 60 s,
+  no tutorial beyond blocking prompts; income/sec visible on the HUD from the first item.
+- **D Juice** — number popup on every credit, affordability pulse, 3-layer SFX on big moments,
+  rarity reveal flash (≤ 3 flashes/s, no full-screen white), toasts on ≥ 3 event types.
+- **E Economy sanity** — `Economy.computeIncome` matches the Brief's table; rebirth cost ladder
+  geometric; theft payout ≥ 25 % of the victim slot's income/min so leaving base is worth it;
+  leaderstats present; codes/group-perk/offline accrual wired and reachable.
+- **F Performance budgets** — ≤ 24 lights and ≤ 16 ParticleEmitters enabled at once per server;
+  zero Neon on walls/floors (accents only); meshes ≤ 10K tris (hard fail 20K); drops/items
+  despawn ≤ 30 s; no per-frame Players loops; autosave 300 s staggered by UserId; StreamingEnabled.
+- **G Data safety** — ProfileStore session lock, `BindToClose` release, migrations versioned;
+  `ProcessReceipt` dedup and `PurchaseGranted` only after persist; every remote schema + rate
+  limit; `AntiExploit` thresholds live; `PolicyService` gate on paid random.
+- **H Release gates** — `rbx_check` green; nightly regression all markers; A-4 greps clean; R15;
+  TextChatService; no placeholder IDs (`Id = 0`) in GameConfig; no stale free-model scripts in
+  Workspace (they throw on every join); ledger row for every asset; 3–5 custom 16:9 thumbnails
+  exist before the Friday soft-launch.
+
+## 5. Hotfix path (live title)
+
+1. Reproduce with the recipe in §2 against the published place version in a test universe.
+2. Fix on disk → `rbx_check` → `python scripts/rbx_cloud.py publish --game <slug> --mode published`
+   → `restart` with bleed-off. Never `multi_edit` a live place without the disk mirror.
+3. Append the Learned rule below.
+
+## Learned rules (append one dated line per failure; newest last)
+
+- 2026-05 (LALB): `execute_luau`/`run_code` runs in Edit context during a playtest; use `datamodel_type="Server"` to see live players, because Edit has none.
+- 2026-05 (LALB): print markers then `get_console_output`; a "timed out" MCP reply often still ran, because the bridge times out before Studio replies.
+- 2026-05 (LALB): `tostring()` booleans before `..`/`table.concat` in print payloads, because Luau throws on boolean concat.
+- 2026-05 (LALB): run exactly one MCP bridge/serve per machine; two processes on one port silently target the wrong instance.
+- 2026-05 (LALB): a code-built map rebuilds only when its root folder is absent; delete the root and replay, because the builder guards against overwriting hand edits.
+- 2026-05 (LALB): rotated `Shape=Cylinder` uses X as length and min(Y,Z) as diameter; a `(D,1,D)` size is a 1-stud pole and players fall through, so raycast down from every spawn/launch pad.
+- 2026-05 (LALB): stale free-model packs in Workspace throw on every server start (`Mesh is not a valid member`, unapproved `rbxasset://` sounds); strip them before publish, because every join logs errors and moderation reads them.
+- 2026-05 (LALB): never reuse one audio ID for several events; each rarity needs its own reveal stinger, because players hear tiers before they read them.
+- 2026-05 (LALB): displayed odds must be the real roll path's odds and reachable from every purchase card; a leaked ~142 % table is a paid-random compliance risk.
+- 2026-05 (LALB): placeholder `Id = 0` passes/products/badges silently no-op; BuildHealth must flag them, because a quiet shop is a zero-revenue launch.
+- 2026-05 (LALB): stagger autosave by `UserId % interval`, because a synchronized herd trips DataStore budgets on 6-player servers.
+- 2026-05 (Forge): pre-create every remote at server boot and connect client listeners before firing requests; the first `FireClient` into an unconnected client is dropped and the loading screen never dismisses (Bug 9).
+- 2026-05 (Forge): loading screens need a 25 s safety dismiss, because a server fault must not strand the player on a splash.
+- 2026-05 (Forge): set `TextChatService.ChatVersion = TextChatService` in the project json, because the default is the deprecated legacy chat (Bug 10).
+- 2026-05 (Forge): assets referenced in code must be mounted by the project json (`$path`), never "drag into Studio later"; the manual step never happens (Bug 11).
+- 2026-05 (Forge): build `.rbxl` not `.rbxlx`; XML bloats 30× once models are mounted.
+- 2026-05 (Forge): default cyan/magenta/yellow, `ClockTime=12`, single font and bare Frames are the four tells of agent slop; the Brief must name competitor references and a palette.
+- 2026-05 (Forge): the theme verb needs its own service (throw/kick/launch), not a renamed TAP button, because a renamed button is an empty shell.
+- 2026-05 (Forge): one `ProcessReceipt` per place, owned by `Monetization`; a second handler steals receipts.
+- 2026-03 (CaptureClash): 254 Neon parts + golden-hour lighting + bloom = unplayable glare; Neon is for ≤ 1 % of parts, never floors or walls.
+- 2026-03 (CaptureClash): 125 lights and 48 emitters all enabled at boot caused the lag; cap per-server lights/emitters and enable by distance from the start, not after 15 s of bad FPS.
+- 2026-03 (CaptureClash): fixed `TextSize` and fixed-pixel panels overflow on phones; use `TextScaled` + size constraints and `ClipsDescendants`, with one ZIndex ladder.
+- 2026-03 (CaptureClash): enemy/wild spawns must exclude the hub radius; a zone centred on spawn puts hostiles in the lobby.
+- 2026-03 (CaptureClash): a hover-FX pass that scans buttons once at boot misses dynamically created ones; wire FX inside the component factory.
+- 2026-03 (CaptureClash): sound hooks that no controller calls are silence; the Audio module must be invoked from the component layer, not left for "later".
+- 2026-11 (research): `Playtest Agent` returns false passes and aborts at 50 turns; it is exploration, not evidence.
+- 2026-11 (research): `SetAsync` where `UpdateAsync` is needed and a missing RemoteEvent were the two most common agent bugs in public write-ups; `DataService` and `Net` exist so neither can happen here.

@@ -1,0 +1,9 @@
+{
+  "languageMode": "strict",
+  "lint": { "*": true, "LocalUnused": true, "ImportUnused": true },
+  "lintErrors": false,
+  "aliases": {
+    "core": "packages/core/src",
+    "ui": "packages/ui/src"
+  }
+}

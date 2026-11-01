@@ -1,0 +1,28 @@
+{
+  "name": "pfs-core-dev",
+  "tree": {
+    "$className": "DataModel",
+    "ReplicatedStorage": {
+      "PFS": {
+        "$className": "Folder",
+        "Shared": {
+          "$path": "src/shared"
+        },
+        "Client": {
+          "$path": "src/client"
+        },
+        "UI": {
+          "$path": "../ui/src"
+        }
+      }
+    },
+    "ServerScriptService": {
+      "PFS": {
+        "$className": "Folder",
+        "Server": {
+          "$path": "src/server"
+        }
+      }
+    }
+  }
+}

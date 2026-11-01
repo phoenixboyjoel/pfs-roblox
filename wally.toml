@@ -1,0 +1,8 @@
+[package]
+name = "phoenixfeather/pfs-roblox"
+version = "0.1.0"
+registry = "https://github.com/UpliftGames/wally-index"
+realm = "shared"
+
+[dependencies]
+# Intentionally empty: core vendors its few dependencies (ProfileStore) under packages/core/src/server/vendor

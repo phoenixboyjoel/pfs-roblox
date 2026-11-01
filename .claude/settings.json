@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "allow": [
+      "Bash(bash scripts/rbx_check.sh*)",
+      "PowerShell(.\\scripts\\rbx_check.ps1*)",
+      "Bash(lune run *)",
+      "Bash(rojo *)",
+      "Bash(stylua *)",
+      "Bash(selene *)",
+      "Bash(luau-lsp *)",
+      "Bash(rokit install*)",
+      "Bash(rokit list*)",
+      "Bash(python3 scripts/*)",
+      "Bash(python scripts/*)",
+      "Bash(git status*)",
+      "Bash(git diff*)",
+      "Bash(git log*)",
+      "Bash(git branch*)",
+      "Bash(git add *)",
+      "Bash(git commit *)",
+      "Bash(git stash list*)"
+    ],
+    "deny": [
+      "Bash(rm -rf *)",
+      "Bash(rm -fr *)",
+      "Bash(git push --force*)",
+      "Bash(git push -f*)",
+      "Bash(git reset --hard*)",
+      "Bash(git clean *)",
+      "Read(./.env)",
+      "Read(./.env.*)",
+      "Read(**/.secrets/**)",
+      "Read(//**/.secrets/**)",
+      "Read(**/*.key)",
+      "Edit(./packages/core/src/server/vendor/**)",
+      "mcp__roblox-studio__insert_asset",
+      "mcp__roblox-studio__upload_image",
+      "mcp__roblox-studio__generate_mesh",
+      "mcp__roblox-studio__generate_material",
+      "mcp__roblox-studio__generate_procedural_model",
+      "mcp__roblox-studio__generate_texture",
+      "mcp__roblox-studio__segment_mesh",
+      "mcp__*__insert_asset",
+      "mcp__*__upload_image",
+      "mcp__*__generate_mesh",
+      "mcp__*__generate_material",
+      "mcp__*__generate_procedural_model",
+      "mcp__*__generate_texture",
+      "mcp__*__segment_mesh"
+    ],
+    "ask": [
+      "Bash(git push*)",
+      "Bash(python3 scripts/rbx_cloud.py publish*)",
+      "Bash(python scripts/rbx_cloud.py publish*)",
+      "Bash(python3 scripts/rbx_cloud.py settings*)",
+      "Bash(python scripts/rbx_cloud.py settings*)",
+      "mcp__roblox-studio__multi_edit",
+      "mcp__*__multi_edit"
+    ]
+  },
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash -c 'cd \"${CLAUDE_PROJECT_DIR:-.}\" 2>/dev/null; in=$(cat); if command -v jq >/dev/null 2>&1; then f=$(printf %s \"$in\" | jq -r \".tool_input.file_path // empty\"); else f=$(printf %s \"$in\" | sed -n \"s/.*\\\"file_path\\\"[[:space:]]*:[[:space:]]*\\\"\\([^\\\"]*\\)\\\".*/\\1/p\" | head -n1); fi; f=${f//\\\\\\\\//}; f=${f//\\\\//}; case \"$f\" in *.luau) ;; *) exit 0;; esac; [ -f \"$f\" ] || exit 0; rc=0; if command -v stylua >/dev/null 2>&1; then stylua \"$f\" >&2 || rc=2; fi; case \"$f\" in */tests/*|*/scripts/*|*/vendor/*) exit $rc;; esac; if command -v selene >/dev/null 2>&1; then selene --no-summary \"$f\" >&2 || rc=2; fi; exit $rc'",
+            "timeout": 60
+          }
+        ]
+      }
+    ]
+  },
+  "env": {
+    "ROJO_PROJECT": "packages/core/default.project.json"
+  }
+}

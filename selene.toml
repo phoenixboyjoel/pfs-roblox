@@ -1,0 +1,7 @@
+std = "roblox"
+
+[lints]
+global_usage = "deny"
+shadowing = "allow"
+multiple_statements = "warn"
+unused_variable = "warn"

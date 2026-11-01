@@ -1,0 +1,15 @@
+# Minimal selene std for Lune scripts: Luau base + string-path require + Lune globals
+base: luau
+name: lune
+globals:
+  require:
+    args:
+      - type: string
+  script:
+    property: read-only
+  print:
+    args:
+      - type: "..."
+  warn:
+    args:
+      - type: "..."

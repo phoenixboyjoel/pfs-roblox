@@ -1,0 +1,6 @@
+* text=auto eol=lf
+*.luau text eol=lf
+*.rbxm binary
+*.rbxl binary
+*.png binary
+*.ttf binary

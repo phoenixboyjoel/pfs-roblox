@@ -1,0 +1,9 @@
+{
+  "luau-lsp.sourcemap.enabled": true,
+  "luau-lsp.sourcemap.rojoProjectFile": "packages/core/default.project.json",
+  "luau-lsp.types.definitionFiles": [".luau/globalTypes.d.luau"],
+  "luau-lsp.types.documentationFiles": [".luau/api-docs.json"],
+  "luau-lsp.fflags.enableByDefault": true,
+  "editor.formatOnSave": true,
+  "[luau]": { "editor.defaultFormatter": "JohnnyMorganz.stylua" }
+}
