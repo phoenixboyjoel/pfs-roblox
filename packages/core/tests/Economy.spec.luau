@@ -157,4 +157,15 @@ return Harness.suite({
 			near(Economy.rebirthCost(1), 500_000 * 2.75)
 		end,
 	},
+	{
+		name = "orderedValue floors and clamps to 2^53 - 1",
+		fn = function()
+			eq(Economy.orderedValue(12.9), 12)
+			eq(Economy.orderedValue(1e30), 2 ^ 53 - 1)
+			eq(Economy.orderedValue(math.huge), 2 ^ 53 - 1)
+			eq(Economy.orderedValue(-5), 0)
+			eq(Economy.orderedValue(0 / 0), 0)
+			eq(Economy.orderedValue(2.5, 10), 25)
+		end,
+	},
 })

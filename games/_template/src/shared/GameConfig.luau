@@ -209,11 +209,16 @@ GameConfig.plot = {
 	slots = 6,
 	slotsPerRebirth = 1,
 	maxSlots = 16,
+	-- Items held while the base is full. Bounded so a profile can never outgrow the DataStore
+	-- key; an item that does not fit is refunded at `pocketOverflowRefund` of its price.
+	pocketMax = 24,
+	pocketOverflowRefund = 0.5,
 }
 
 GameConfig.lock = {
 	baseSeconds = 60,
 	perRebirthSeconds = 10,
+	-- Used only when the VIP pass grant has no `lockBonusSeconds` of its own (applied once).
 	vipBonusSeconds = 10,
 	cooldownSeconds = 300,
 }
@@ -222,16 +227,30 @@ GameConfig.theft = {
 	carrySpeedMult = 0.6,
 	dropOnHit = true,
 	newbieAuraHours = 24,
-	-- Newbie aura: thieves take only currency (this fraction of the victim's cash), never items.
+	-- Newbie aura: thieves take only currency, never items: floor(cash × fraction) capped at
+	-- `newbieMaxTake`, at most once per `newbieCooldownSeconds` per (thief, victim) pair, and
+	-- every grab counts toward `capPerVictimPer24h` like an item theft.
 	newbieCurrencyFraction = 0.05,
+	newbieMaxTake = 500,
+	newbieCooldownSeconds = 60,
 	capPerVictimPer24h = 3,
-	-- Underdog shield: players whose net worth is in the bottom `underdogRatio` of the server
-	-- cannot be stolen from unless they stole first in the last 24 h.
+	-- Underdog shield: a victim whose net worth is below `underdogRatio` × the server median
+	-- (needs >= 2 loaded players) cannot be stolen from unless they stole in the last 24 h.
 	underdogRatio = 0.25,
 	underdogForfeitHours = 24,
 	-- Prompt distances in studs.
 	pickupDistance = 10,
 	deliverDistance = 10,
+}
+
+-- Movement ceilings for the server-side speed checks (AntiExploit.watchMovement and the
+-- carrier check in TheftService). Keep `baseWalkSpeed` equal to StarterPlayer.CharacterWalkSpeed
+-- in default.project.json.
+GameConfig.movement = {
+	baseWalkSpeed = 16,
+	speedCoilWalkSpeed = 24,
+	-- Allowed overshoot of the intended speed before a sample window counts as speeding.
+	tolerance = 1.5,
 }
 
 GameConfig.economy = {
@@ -333,6 +352,18 @@ GameConfig.codes = {
 
 GameConfig.group = {
 	perk = { luckMult = 1.1, shopDiscount = 0.05 },
+}
+
+-- Weekly "admin abuse" window, in UTC (Lua has no time-zone database). US Eastern observes
+-- DST: 19:00 UTC is 2 PM EST (early Nov – mid Mar) and 3 PM EDT (mid Mar – early Nov). Move
+-- `startHourUtc` to 18 on the second Sunday of March and back to 19 on the first Sunday of
+-- November to keep the window at 2 PM ET (the 2026-11-01 change is already applied).
+GameConfig.liveOps = {
+	adminAbuse = {
+		weekdayUtc = 6, -- 0 = Sunday … 6 = Saturday
+		startHourUtc = 19,
+		durationMinutes = 60,
+	},
 }
 
 GameConfig.analytics = {

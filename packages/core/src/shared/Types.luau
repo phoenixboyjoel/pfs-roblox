@@ -16,7 +16,9 @@ export type ProfileMeta = {
 
 export type PlayerProfileData = {
 	Meta: ProfileMeta,
-	Receipts: { [string]: number }, -- purchaseId -> os.time(); dedup for ProcessReceipt
+	-- purchaseId -> { at = os.time(), granted = bool } (legacy entries: a bare os.time()).
+	-- See shared/Receipts.luau for the contract; dedup for ProcessReceipt.
+	Receipts: { [string]: any },
 	RedeemedCodes: { [string]: number }, -- normalized code -> os.time()
 	[string]: any, -- game-specific fields from the template
 }

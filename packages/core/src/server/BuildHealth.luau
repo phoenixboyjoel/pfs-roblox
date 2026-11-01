@@ -114,7 +114,15 @@ local function runCoreChecks(addIssue: (Severity, string) -> ())
 		end
 	end
 	if placeholders > 0 then
-		addIssue("WARN", `Placeholder product ids: {placeholders}`)
+		-- A published place (GameConfig game.placeId set) with an id-0 product ships a dead
+		-- shop button: BLOCKER. Unpublished prototypes / Studio: WARN (review P2-11).
+		local published = Config.getNumber("game.placeId", 0) ~= 0
+		addIssue(
+			if published then "BLOCKER" else "WARN",
+			`Placeholder product ids: {placeholders}{if published
+				then " (game.placeId is set: paste the Creator Hub ids)"
+				else ""}`
+		)
 	end
 
 	-- A-4: R15 only.

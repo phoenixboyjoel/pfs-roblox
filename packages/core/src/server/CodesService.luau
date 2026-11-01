@@ -6,13 +6,19 @@
 --   CodesService.Init({
 --     { code = "LAUNCH", reward = { cash = 500 } },
 --     { code = "WEEK1", reward = { luck = 2 }, maxUses = 1000, expiresAt = 1764000000 },
---   }, function(player, reward) return Economy.grant(player, reward) end)
+--   }, function(data, player, reward, code) data.Cash += reward.cash; return true end,
+--      function(player, reward, code) --[[toast / re-render]] end)
 --   CodesService.Start()
 --   -- then wire a Net function: return CodesService.redeem(player, raw)
 --
 -- Order of checks: ratelimit -> format/known -> expired -> already used -> global cap (DataStore)
--- -> apply reward -> stamp profile -> save. The cap increment happens before the reward so two
--- servers cannot both hand out the last use; a failed reward decrements it back.
+-- -> ONE DataService.update that re-checks "already used", applies the reward to `data` and
+-- stamps RedeemedCodes (review P1-11) -> afterReward -> save. The cap increment happens before
+-- the reward so two servers cannot both hand out the last use; any failure (reward refused,
+-- profile released, update failed) decrements it back and returns "invalid" (or "used").
+--
+-- `applyReward(data, player, reward, code) -> boolean` runs INSIDE the update: it must not
+-- yield or call DataService. `afterReward(player, reward, code)` (optional) runs after commit.
 
 local DataStoreService = game:GetService("DataStoreService")
 local Players = game:GetService("Players")
@@ -38,7 +44,8 @@ local ATTEMPT_WINDOW_SECONDS = 60
 
 export type CodeDefinition = Types.CodeDefinition
 export type Status = Types.CodeRedeemStatus
-export type ApplyReward = (player: Player, reward: any, code: string) -> boolean
+export type ApplyReward = (data: any, player: Player, reward: any, code: string) -> boolean
+export type AfterReward = (player: Player, reward: any, code: string) -> ()
 
 type Entry = {
 	code: string, -- canonical
@@ -49,6 +56,7 @@ type Entry = {
 
 local codes: { [string]: Entry } = {}
 local applyReward: ApplyReward? = nil
+local afterReward: AfterReward? = nil
 local limiter = RateLimiter.new(5, ATTEMPT_WINDOW_SECONDS)
 local countStore: OrderedDataStore? = nil
 local inFlight: { [Player]: boolean } = {}
@@ -125,10 +133,11 @@ end
 -- `definitions` entries: { code, reward, maxUses?, expiresAt? }. Codes are normalized with
 -- Codes.normalize; duplicates after normalization are an error (two codes that differ only in
 -- dashes would collide at redeem time).
-function CodesService.Init(definitions: { CodeDefinition }, apply: ApplyReward)
+function CodesService.Init(definitions: { CodeDefinition }, apply: ApplyReward, after: AfterReward?)
 	assert(typeof(definitions) == "table", "CodesService.Init: definitions table required")
 	assert(typeof(apply) == "function", "CodesService.Init: applyReward function required")
 	applyReward = apply
+	afterReward = after
 	codes = {}
 	for index, def in definitions do
 		local canonical = Codes.canonical(def.code)
@@ -211,22 +220,39 @@ function CodesService.redeem(player: Player, raw: any): (Status, string?)
 		end
 		local apply = applyReward
 		local granted = false
+		local raced = false
 		if apply then
-			local applyOk, result: any = pcall(apply, player, entry.reward, canonical)
-			if applyOk then
-				granted = result == true
-			else
-				Log.error(TAG, "applyReward threw", { code = canonical, err = tostring(result) })
-			end
+			-- Reward and stamp in ONE update: a save holds both or neither.
+			DataService.update(player, function(data)
+				if data.RedeemedCodes[canonical] ~= nil then
+					raced = true
+					return
+				end
+				local applyOk, result: any = pcall(apply, data, player, entry.reward, canonical)
+				if applyOk and result == true then
+					data.RedeemedCodes[canonical] = os.time()
+					granted = true
+				elseif not applyOk then
+					Log.error(
+						TAG,
+						"applyReward threw",
+						{ code = canonical, err = tostring(result) }
+					)
+				end
+			end)
 		end
 		if not granted then
 			releaseGlobalUse(entry)
-			status = "invalid"
+			status = if raced then "used" else "invalid"
 			return
 		end
-		DataService.update(player, function(data)
-			data.RedeemedCodes[canonical] = os.time()
-		end)
+		local after = afterReward
+		if after then
+			local afterOk, afterErr: any = pcall(after, player, entry.reward, canonical)
+			if not afterOk then
+				Log.error(TAG, "afterReward threw", { code = canonical, err = tostring(afterErr) })
+			end
+		end
 		DataService.save(player)
 		Analytics.custom(player, "code_redeemed", 1, { code = canonical })
 		Log.info(TAG, "redeemed", { userId = player.UserId, code = canonical })

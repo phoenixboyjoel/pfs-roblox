@@ -66,8 +66,16 @@ export type Product = {
 	-- True for the developer product used as a rewarded-video reward. Receipts for it arrive
 	-- through ProcessReceipt with ProductPurchaseChannel.AdReward.
 	adReward: boolean?,
-	-- Grant hook; return true only once the effect is fully applied to in-memory data. The
-	-- server passes the ProcessReceipt table as a third argument (nil for admin grants).
+	-- PREFERRED grant hook (receipt contract 2026-11): applies the effect to `data` INSIDE the
+	-- DataService.update that also stamps `Receipts[id] = { at, granted = true }`, so the save
+	-- can never hold one without the other. Must not yield and must not call DataService
+	-- (the update mutex is not re-entrant). Validate first, mutate last; return true only when
+	-- the effect was applied. Re-runnable: a retry with granted == false runs it again.
+	applyGrant: ((data: any, player: Player, product: Product, receipt: any?) -> boolean)?,
+	-- Runs after the grant update committed (render, toasts, analytics). Errors are logged.
+	afterGrant: ((player: Player, product: Product, receipt: any?) -> ())?,
+	-- LEGACY grant hook (yields allowed, not atomic with the receipt): Monetization records the
+	-- receipt pending, calls this, then marks it granted in a second update. Prefer applyGrant.
 	onPurchase: ((player: Player, product: Product, receipt: any?) -> boolean)?,
 }
 
@@ -218,7 +226,13 @@ local function validateProduct(path: string, product: any)
 	if product.onPurchase ~= nil and type(product.onPurchase) ~= "function" then
 		fail(`{path}.onPurchase`, "must be a function")
 	end
-	local hasEffect = next(effect) ~= nil or product.onPurchase ~= nil
+	if product.applyGrant ~= nil and type(product.applyGrant) ~= "function" then
+		fail(`{path}.applyGrant`, "must be a function")
+	end
+	if product.afterGrant ~= nil and type(product.afterGrant) ~= "function" then
+		fail(`{path}.afterGrant`, "must be a function")
+	end
+	local hasEffect = next(effect) ~= nil or product.onPurchase ~= nil or product.applyGrant ~= nil
 	if not hasEffect then
 		fail(`{path}.effect`, "product must have at least one effect field or an onPurchase hook")
 	end

@@ -146,7 +146,7 @@ class Transport:
         if self.dry_run:
             self.log(f"[dry-run] {method} {url}")
             for k, v in headers.items():
-                shown = "<redacted>" if k.lower() == "x-api-key" else v
+                shown = "<redacted>" if is_secret_header(k) else v
                 self.log(f"[dry-run]   {k}: {shown}")
             if data is not None:
                 preview = data[:600].decode("utf-8", errors="replace")
@@ -221,15 +221,35 @@ def write_log(cmd: str, record: dict) -> Path | None:
 # ============================================================================================
 # pure helpers (unit-tested)
 # ============================================================================================
+# GameConfig uses camelCase (`universeId = 0` in GameConfig.game and Config.defaults); older
+# configs used PascalCase. Accept both; the first assignment in the file wins.
 _CFG_RE = {
-    "universe": re.compile(r"\bUniverseId\s*=\s*(\d+)"),
-    "place": re.compile(r"\bPlaceId\s*=\s*(\d+)"),
-    "group": re.compile(r"\bGroupId\s*=\s*(\d+)"),
+    "universe": re.compile(r"\b[Uu]niverseId\s*=\s*(\d+)"),
+    "place": re.compile(r"\b[Pp]laceId\s*=\s*(\d+)"),
+    "group": re.compile(r"\b[Gg]roupId\s*=\s*(\d+)"),
 }
+
+# Dry-run output redacts any header whose name contains one of these (case-insensitive).
+_SECRET_HEADER_PARTS = ("key", "token", "auth", "secret", "cookie")
+
+
+def is_secret_header(name: str) -> bool:
+    """True for headers that may carry credentials (x-api-key, Authorization, X-Auth-Token...)."""
+    lowered = name.lower()
+    return any(part in lowered for part in _SECRET_HEADER_PARTS)
+
+
+def multipart_quote(value: str) -> str:
+    """Make a value safe inside a quoted multipart header parameter.
+
+    Same rule browsers use for form-data names/filenames: percent-encode `"`, CR and LF so a
+    hostile or odd filename cannot terminate the parameter or inject a header line.
+    """
+    return value.replace('"', "%22").replace("\r", "%0D").replace("\n", "%0A")
 
 
 def parse_game_config(text: str) -> dict[str, int | None]:
-    """Pull UniverseId / PlaceId / GroupId out of a GameConfig.luau source string."""
+    """Pull universeId / placeId / groupId (camelCase or PascalCase) out of a GameConfig.luau source."""
     out: dict[str, int | None] = {}
     for k, rx in _CFG_RE.items():
         m = rx.search(text)
@@ -287,9 +307,9 @@ def encode_multipart(fields: dict[str, tuple[str, bytes, str]], boundary: str | 
     buf = io.BytesIO()
     for name, (filename, content, ctype) in fields.items():
         buf.write(f"--{boundary}\r\n".encode())
-        disp = f'Content-Disposition: form-data; name="{name}"'
+        disp = f'Content-Disposition: form-data; name="{multipart_quote(name)}"'
         if filename:
-            disp += f'; filename="{filename}"'
+            disp += f'; filename="{multipart_quote(filename)}"'
         buf.write((disp + "\r\n").encode())
         buf.write(f"Content-Type: {ctype}\r\n\r\n".encode())
         buf.write(content)

@@ -27,7 +27,9 @@ assert(not RunService:IsServer() or RunService:IsStudio(), "ClientNet required o
 
 local debounces: { [string]: number } = {}
 
--- Requires the game's remote-definitions module (idempotent; `require` caches).
+-- Requires the game's remote-definitions module (idempotent; `require` caches), then resolves
+-- every remote (yields until each instance exists, up to net.waitForRemoteSeconds) so every
+-- controller's OnClientEvent connects synchronously in its Init/Start (review P1-9).
 function ClientNet.load(definitions: ModuleScript)
 	local ok, err: any = pcall(function()
 		(require :: any)(definitions)
@@ -35,6 +37,17 @@ function ClientNet.load(definitions: ModuleScript)
 	if not ok then
 		Log.error(TAG, "remote definitions failed to load", { err = tostring(err) })
 	end
+	Net.readyEvent()
+	local missing = Net.resolveAll()
+	if #missing > 0 then
+		Log.warn(TAG, "remotes never appeared", { names = missing })
+	end
+end
+
+-- Fire once, after every controller has started (listeners connected): the server sends its
+-- one-shot join snapshots (LiveOps, leaderboards, HUD) from Net.onClientReady.
+function ClientNet.ready()
+	Net.signalReady()
 end
 
 -- Same objects Net returns; errors if the name was never defined on this side.

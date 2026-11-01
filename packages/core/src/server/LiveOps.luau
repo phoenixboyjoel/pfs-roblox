@@ -54,6 +54,7 @@ export type Deps = {
 	}?,
 	Net: {
 		defineEvent: (name: string, schema: { any }, opts: any?) -> any,
+		onClientReady: ((fn: (player: Player) -> ()) -> any)?,
 	}?,
 	DataService: any?,
 	Config: any?,
@@ -451,15 +452,23 @@ local function bindPlayer(player: Player)
 		d.Analytics.custom(player, "JoinedFromEvent", 1, { eventId = eventId })
 		d.Log.info(TAG, "joined from Roblox event", { userId = player.UserId, eventId = eventId })
 	end
-	if netEvent ~= nil then
+	local net = d.Net
+	if netEvent ~= nil and (net == nil or net.onClientReady == nil) then
+		-- No readiness signal available: best-effort delayed snapshot (legacy behaviour).
 		task.delay(2, function()
-			if player.Parent ~= nil then
-				pcall(function()
-					netEvent:FireClient(player, LiveOps.snapshot())
-				end)
-			end
+			LiveOps.sendTo(player)
 		end)
 	end
+end
+
+-- Pushes the current snapshot to one player (on client ready, or on demand).
+function LiveOps.sendTo(player: Player)
+	if netEvent == nil or player.Parent == nil then
+		return
+	end
+	pcall(function()
+		netEvent:FireClient(player, LiveOps.snapshot())
+	end)
 end
 
 function LiveOps.Start()
@@ -487,6 +496,12 @@ function LiveOps.Start()
 	Players.PlayerAdded:Connect(bindPlayer)
 	for _, player in Players:GetPlayers() do
 		bindPlayer(player)
+	end
+	-- One-shot join snapshot once the client's listeners exist (review P1-9).
+	if d.Net ~= nil and (d.Net :: any).onClientReady ~= nil then
+		(d.Net :: any).onClientReady(function(player: Player)
+			LiveOps.sendTo(player)
+		end)
 	end
 
 	evaluate()

@@ -5,12 +5,17 @@
 -- item back on a drop.
 --
 -- Anti-grief (CaptureClash wave 9D, trimmed to what a 1–3 day prototype needs):
---   * Newbie aura: for `newbieAuraHours` after first join a player can only lose currency
---     (`newbieCurrencyFraction` of their cash), never items.
---   * Theft cap: at most `capPerVictimPer24h` successful thefts against one victim per 24 h.
---   * Underdog shield: players in the bottom `underdogRatio` of server net worth are immune
+--   * Newbie aura: for `newbieAuraHours` after first join a player can only lose currency:
+--     floor(cash × newbieCurrencyFraction) capped at `newbieMaxTake`, once per
+--     `newbieCooldownSeconds` per (thief, victim); each grab counts toward the 24 h cap.
+--   * Theft cap: at most `capPerVictimPer24h` thefts/grabs against one victim per 24 h.
+--   * Underdog shield: net worth < `underdogRatio` × server median (>= 2 players) is immune
 --     unless they stole in the last `underdogForfeitHours`.
---   * Mid-action leave: a carrier leaving/dying returns the item to the victim's slot.
+--   * Mid-action leave: a carrier leaving/dying returns the item to the victim (slot, else
+--     pocket); a victim leaving reclaims a carried item into their pocket before their save.
+--   * Speed: carriers are re-slowed at 10 Hz and dropped when the server-sampled path speed
+--     exceeds base × carrySpeedMult × movement.tolerance; distance checks use AntiExploit's
+--     position history (wasNear), not the client position at request time.
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -21,6 +26,9 @@ local Shared = ReplicatedStorage.PFS.Shared
 local AnalyticsEvents = require(Shared.AnalyticsEvents)
 local Format = require(Shared.Format)
 local Mutations = require(Shared.Mutations)
+local Economy = require(Shared.Economy)
+local Movement = require(Shared.Movement)
+local TheftRules = require(Shared.TheftRules)
 
 local GameConfig = require(ReplicatedStorage.Game.Shared.GameConfig)
 local Remotes = require(ReplicatedStorage.Game.Shared.Remotes)
@@ -43,11 +51,16 @@ local TAG = "Theft"
 local DAY = 24 * 3600
 local CARRY_OFFSET = CFrame.new(0, 3.2, 0)
 local TOUCH_COOLDOWN = 0.5
+-- Carrier speed ring: 5 samples at 10 Hz ≈ 0.4–0.5 s window.
+local CARRY_RING = 5
 
 local deps: Deps? = nil
 local started = false
 local promptsBound: { [Instance]: boolean } = {}
 local lastTouch: { [Player]: number } = {}
+local carryRings: { [Player]: { Movement.Sample } } = {}
+-- "thiefId:victimId" -> os.time() of the last newbie currency grab (per-pair cooldown).
+local newbieGrabs: { [string]: number } = {}
 
 local function requireDeps(): Deps
 	assert(deps, "TheftService.Init must run before use")
@@ -63,12 +76,6 @@ local function rootOf(player: Player): BasePart?
 	local character = player.Character
 	local root = if character then character:FindFirstChild("HumanoidRootPart") else nil
 	return if root and root:IsA("BasePart") then root else nil
-end
-
-local function humanoidOf(player: Player): Humanoid?
-	local character = player.Character
-	local humanoid = if character then character:FindFirstChildOfClass("Humanoid") else nil
-	return humanoid
 end
 
 -- Anti-grief checks ------------------------------------------------------------------------
@@ -96,11 +103,11 @@ function TheftService.theftsAgainst(victim: Player): number
 	if d == nil then
 		return 0
 	end
-	pruneTheftLog(d.TheftLog)
-	return #d.TheftLog
+	return TheftRules.recentCount(d.TheftLog, os.time(), DAY)
 end
 
--- Bottom `underdogRatio` of online players by net worth (needs >= 3 players to mean anything).
+-- Underdog shield: victim net worth < underdogRatio × server median (>= 2 loaded players),
+-- forfeited for `underdogForfeitHours` after the victim steals (TheftRules.isUnderdog).
 function TheftService.isUnderdog(victim: Player): boolean
 	local vd = data(victim)
 	if vd == nil then
@@ -119,12 +126,7 @@ function TheftService.isUnderdog(victim: Player): boolean
 			table.insert(worths, GameState.netWorth(pd))
 		end
 	end
-	if #worths < 3 then
-		return false
-	end
-	table.sort(worths)
-	local cutoffIndex = math.max(1, math.floor(#worths * GameConfig.theft.underdogRatio))
-	return GameState.netWorth(vd) <= worths[cutoffIndex]
+	return TheftRules.isUnderdog(GameState.netWorth(vd), worths, GameConfig.theft.underdogRatio, 2)
 end
 
 -- Returns nil when the theft may proceed, else the player-facing reason.
@@ -146,16 +148,12 @@ end
 
 -- Carry state --------------------------------------------------------------------------------
 
-local function setCarrySpeed(player: Player, carrying: boolean)
-	local humanoid = humanoidOf(player)
-	if humanoid then
-		local attr = humanoid:GetAttribute("BaseWalkSpeed")
-		local base = if typeof(attr) == "number"
-			then attr
-			else game:GetService("StarterPlayer").CharacterWalkSpeed
-		humanoid.WalkSpeed = if carrying then base * GameConfig.theft.carrySpeedMult else base
-	end
-end
+type Carry = {
+	item: GameState.OwnedItem,
+	fromUserId: number,
+	fromPlot: number,
+	model: Model,
+}
 
 local function attachCarry(player: Player, model: Model)
 	local root = rootOf(player)
@@ -188,43 +186,183 @@ local function attachCarry(player: Player, model: Model)
 	model.Parent = player.Character
 end
 
--- Returns the carried item to its victim (drop) or drops it entirely if the victim left.
-local function returnToVictim(thief: Player, reason: string)
-	local d = requireDeps()
+local function itemLabel(item: GameState.OwnedItem): string
+	local def = GameState.itemDef(item.key)
+	return if def then def.name else item.key
+end
+
+-- Clears the thief's carry state (model, ring, speed) without deciding where the item goes.
+local function clearCarry(thief: Player): Carry?
 	local rt = GameState.runtime(thief)
 	if rt == nil or rt.carrying == nil then
+		return nil
+	end
+	local carry = rt.carrying :: Carry
+	rt.carrying = nil
+	carryRings[thief] = nil
+	carry.model:Destroy()
+	GameState.applyWalkSpeed(thief)
+	return carry
+end
+
+-- Gives a carried item back to its owner: slot → pocket (pocketMax is ignored for a victim's
+-- own item, so it is never destroyed or refunded). Returns false when the victim's profile is
+-- gone (their beforeRelease hook already reclaimed anything carried from them).
+local function giveBack(victim: Player?, item: GameState.OwnedItem): boolean
+	if victim == nil or not requireDeps().DataService.isLoaded(victim) then
+		return false
+	end
+	local placement = IncomeService.giveItem(victim, item, 0, { allowOverflow = true })
+	if placement == nil then
+		return false
+	end
+	Remotes.Toast:FireClient(victim, {
+		text = if placement == "slot"
+			then `Your {itemLabel(item)} came back!`
+			else `Your {itemLabel(item)} came back (it's in your pocket).`,
+		kind = "success",
+		seconds = 3,
+	})
+	return true
+end
+
+-- Returns the carried item to its victim (drop).
+local function returnToVictim(thief: Player, reason: string)
+	local d = requireDeps()
+	local carry = clearCarry(thief)
+	if carry == nil then
 		return
 	end
-	local carry = rt.carrying :: {
-		item: GameState.OwnedItem,
-		fromUserId: number,
-		fromPlot: number,
-		model: Model,
-	}
-	rt.carrying = nil
-	carry.model:Destroy()
-	setCarrySpeed(thief, false)
 	local victim = Players:GetPlayerByUserId(carry.fromUserId)
-	if victim and victim.Parent ~= nil then
-		IncomeService.placeItem(victim, carry.item, 0)
-		Remotes.Toast:FireClient(victim, {
-			text = `Your {GameState.itemDef(carry.item.key) and (
-				GameState.itemDef(carry.item.key) :: GameState.Item
-			).name or carry.item.key} came back!`,
-			kind = "success",
-			seconds = 3,
-		})
+	if giveBack(victim, carry.item) then
 		d.Analytics.custom(thief, AnalyticsEvents.Custom.TheftFoiled, 1, { reason = reason })
+	else
+		d.Log.error(TAG, "carried item could not be returned (victim profile gone)", {
+			thief = thief.UserId,
+			victim = carry.fromUserId,
+			key = carry.item.key,
+			uid = carry.item.uid,
+		})
 	end
-	Remotes.Toast:FireClient(
-		thief,
-		{ text = `Dropped it ({reason}).`, kind = "danger", seconds = 2, sound = "error" }
-	)
+	if thief.Parent ~= nil then
+		Remotes.Toast:FireClient(
+			thief,
+			{ text = `Dropped it ({reason}).`, kind = "danger", seconds = 2, sound = "error" }
+		)
+		IncomeService.pushState(thief)
+	end
 	d.Log.info(TAG, "dropped", { thief = thief.UserId, reason = reason })
-	IncomeService.pushState(thief)
 end
 
 -- Steal --------------------------------------------------------------------------------------
+
+local function newbieKey(thief: Player, victim: Player): string
+	return `{thief.UserId}:{victim.UserId}`
+end
+
+local function pruneNewbieGrabs(now: number)
+	for key, at in newbieGrabs do
+		if now - at >= GameConfig.theft.newbieCooldownSeconds then
+			newbieGrabs[key] = nil
+		end
+	end
+end
+
+-- Newbie aura: currency only, flat capped take, per-pair cooldown, counts toward the 24 h cap
+-- and forfeits the thief's underdog shield exactly like an item theft (review P0-2).
+local function newbieGrab(thief: Player, victim: Player)
+	local d = requireDeps()
+	local now = os.time()
+	local key = newbieKey(thief, victim)
+	local left =
+		TheftRules.cooldownLeft(newbieGrabs[key], now, GameConfig.theft.newbieCooldownSeconds)
+	if left > 0 then
+		Remotes.Toast:FireClient(thief, {
+			text = `Newbie aura: try again in {Format.clock(left)}.`,
+			kind = "warning",
+			seconds = 2,
+			sound = "error",
+		})
+		return
+	end
+	newbieGrabs[key] = now
+	if next(newbieGrabs) ~= nil and math.random() < 0.05 then
+		pruneNewbieGrabs(now)
+	end
+	local take = 0
+	d.DataService.update(victim, function(raw)
+		local vd = raw :: GameState.Profile
+		pruneTheftLog(vd.TheftLog)
+		if #vd.TheftLog >= GameConfig.theft.capPerVictimPer24h then
+			return
+		end
+		take = TheftRules.newbieTake(
+			vd.Cash,
+			GameConfig.theft.newbieCurrencyFraction,
+			GameConfig.theft.newbieMaxTake
+		)
+		if take <= 0 then
+			return
+		end
+		vd.Cash = Economy.clampCurrency(vd.Cash - take)
+		table.insert(vd.TheftLog, now)
+		vd.Stats.stolenFrom += 1
+	end)
+	if take <= 0 then
+		Remotes.Toast:FireClient(
+			thief,
+			{ text = "Nothing to grab here.", kind = "info", seconds = 2 }
+		)
+		return
+	end
+	if take > 1000 then
+		d.AntiExploit.expectCurrencyJump(thief, 3)
+	end
+	local paid = d.DataService.update(thief, function(raw)
+		local td = raw :: GameState.Profile
+		td.Cash = Economy.clampCurrency(td.Cash + take)
+		td.LastStoleAt = now
+	end)
+	if not paid then
+		-- Thief's profile went away mid-grab: give it back rather than destroy it.
+		IncomeService.addCash(victim, take, AnalyticsEvents.Sku.Stolen)
+		return
+	end
+	d.Analytics.economy(
+		victim,
+		"Sink",
+		AnalyticsEvents.Currency.Cash,
+		take,
+		IncomeService.cash(victim),
+		AnalyticsEvents.Transaction.Gameplay,
+		AnalyticsEvents.Sku.Stolen,
+		nil
+	)
+	d.Analytics.economy(
+		thief,
+		"Source",
+		AnalyticsEvents.Currency.Cash,
+		take,
+		IncomeService.cash(thief),
+		AnalyticsEvents.Transaction.Gameplay,
+		AnalyticsEvents.Sku.Theft,
+		nil
+	)
+	Remotes.Toast:FireClient(thief, {
+		text = `Newbie aura: grabbed {Format.abbrev(take)} {GameConfig.theme.currencyName} instead.`,
+		kind = "info",
+		seconds = 3,
+	})
+	Remotes.Toast:FireClient(victim, {
+		text = `{thief.DisplayName} swiped {Format.abbrev(take)} {GameConfig.theme.currencyName} (newbie aura kept your {GameConfig.theme.pluralNoun} safe).`,
+		kind = "warning",
+		seconds = 4,
+	})
+	d.Analytics.custom(thief, AnalyticsEvents.Custom.TheftStarted, 1, { mode = "newbie" })
+	Mark.ok("newbiegrab", `{take}`)
+	IncomeService.pushState(thief)
+	IncomeService.pushState(victim)
+end
 
 local function steal(thief: Player, plotIndex: number, slot: number)
 	local d = requireDeps()
@@ -244,11 +382,11 @@ local function steal(thief: Player, plotIndex: number, slot: number)
 		return
 	end
 	local pad = PlotService.slotPad(plotIndex, slot)
-	local root = rootOf(thief)
-	if pad == nil or root == nil then
+	if pad == nil or rootOf(thief) == nil then
 		return
 	end
-	if (root.Position - pad.Position).Magnitude > GameConfig.theft.pickupDistance + 6 then
+	-- Server-tracked position history, not the client's position at this instant (P1-3).
+	if not d.AntiExploit.wasNear(thief, pad.Position, GameConfig.theft.pickupDistance + 6) then
 		d.AntiExploit.flag(thief, "steal:distance", 5)
 		return
 	end
@@ -260,53 +398,73 @@ local function steal(thief: Player, plotIndex: number, slot: number)
 		)
 		return
 	end
-	local item = IncomeService.itemAt(victim, slot)
-	if item == nil then
+	local seen = IncomeService.itemAt(victim, slot)
+	if seen == nil then
 		return
 	end
 
-	-- Newbie aura: currency only.
 	if TheftService.isNewbie(victim) then
-		local take =
-			math.floor(IncomeService.cash(victim) * GameConfig.theft.newbieCurrencyFraction)
-		if take > 0 then
-			IncomeService.addCash(victim, -take, AnalyticsEvents.Sku.Stolen)
-			IncomeService.addCash(thief, take, AnalyticsEvents.Sku.Theft)
-		end
-		Remotes.Toast:FireClient(thief, {
-			text = `Newbie aura: grabbed {Format.abbrev(take)} {GameConfig.theme.currencyName} instead.`,
-			kind = "info",
-			seconds = 3,
-		})
-		Remotes.Toast:FireClient(victim, {
-			text = `{thief.DisplayName} swiped {Format.abbrev(take)} {GameConfig.theme.currencyName} (newbie aura kept your {GameConfig.theme.pluralNoun} safe).`,
-			kind = "warning",
-			seconds = 4,
-		})
-		d.Analytics.custom(thief, AnalyticsEvents.Custom.TheftStarted, 1, { mode = "newbie" })
+		newbieGrab(thief, victim)
 		return
 	end
 
-	local removed = IncomeService.removeItem(victim, slot)
+	-- Re-check lock, ownership, cap and the exact item inside the update that removes it: the
+	-- victim may have locked (or the item changed) while this request waited (review P1-6).
+	local removed: GameState.OwnedItem? = nil
+	local abort: string? = nil
+	local now = os.time()
+	d.DataService.update(victim, function(raw)
+		local vd = raw :: GameState.Profile
+		if PlotService.ownerOf(plotIndex) ~= victim then
+			return
+		end
+		if LockService.isPlotLocked(plotIndex) then
+			abort = "Base is locked."
+			return
+		end
+		local current = vd.Slots[GameState.slotKey(slot)]
+		if current == nil or current.uid ~= (seen :: GameState.OwnedItem).uid then
+			return
+		end
+		pruneTheftLog(vd.TheftLog)
+		if #vd.TheftLog >= GameConfig.theft.capPerVictimPer24h then
+			abort = "They've been robbed enough today."
+			return
+		end
+		vd.Slots[GameState.slotKey(slot)] = nil
+		table.insert(vd.TheftLog, now)
+		vd.Stats.stolenFrom += 1
+		removed = current
+	end)
+	if abort ~= nil then
+		Remotes.Toast:FireClient(
+			thief,
+			{ text = abort, kind = "danger", seconds = 2, sound = "error" }
+		)
+		return
+	end
 	if removed == nil then
 		return
 	end
-	local model = GameState.buildItemModel(removed)
-	rt.carrying =
-		{ item = removed, fromUserId = victim.UserId, fromPlot = plotIndex, model = model }
+	local item = removed :: GameState.OwnedItem
+	IncomeService.refreshSlot(victim, slot)
+	IncomeService.recompute(victim)
+	-- The thief may have left or died while the victim's update ran.
+	local thiefRt = GameState.runtime(thief)
+	if thief.Parent == nil or thiefRt == nil or thiefRt.carrying ~= nil or rootOf(thief) == nil then
+		giveBack(victim, item)
+		return
+	end
+	local model = GameState.buildItemModel(item)
+	thiefRt.carrying =
+		{ item = item, fromUserId = victim.UserId, fromPlot = plotIndex, model = model }
+	carryRings[thief] = {}
 	attachCarry(thief, model)
-	setCarrySpeed(thief, true)
+	GameState.applyWalkSpeed(thief)
 	d.DataService.update(thief, function(raw)
-		(raw :: GameState.Profile).LastStoleAt = os.time()
+		(raw :: GameState.Profile).LastStoleAt = now
 	end)
-	d.DataService.update(victim, function(raw)
-		local vd = raw :: GameState.Profile
-		pruneTheftLog(vd.TheftLog)
-		table.insert(vd.TheftLog, os.time())
-		vd.Stats.stolenFrom += 1
-	end)
-	local def = GameState.itemDef(removed.key)
-	local label = if def then def.name else removed.key
+	local label = itemLabel(item)
 	Remotes.Toast:FireClient(victim, {
 		text = `{thief.DisplayName} is stealing your {label}! Hit them to drop it.`,
 		kind = "danger",
@@ -319,13 +477,13 @@ local function steal(thief: Player, plotIndex: number, slot: number)
 		seconds = 3,
 		sound = "theft_start",
 	})
-	d.Analytics.custom(thief, AnalyticsEvents.Custom.TheftStarted, 1, { key = removed.key })
-	if not rt.firedFunnel.theft then
-		rt.firedFunnel.theft = true
+	d.Analytics.custom(thief, AnalyticsEvents.Custom.TheftStarted, 1, { key = item.key })
+	if not thiefRt.firedFunnel.theft then
+		thiefRt.firedFunnel.theft = true
 		d.Analytics.funnel(thief, AnalyticsEvents.FunnelStep.FirstTheft, "FirstTheft")
 	end
-	Mark.ok("theftstart", `{removed.key} from plot{plotIndex}`)
-	d.Log.info(TAG, "started", { thief = thief.UserId, victim = victim.UserId, key = removed.key })
+	Mark.ok("theftstart", `{item.key} from plot{plotIndex}`)
+	d.Log.info(TAG, "started", { thief = thief.UserId, victim = victim.UserId, key = item.key })
 	IncomeService.pushState(thief)
 	IncomeService.pushState(victim)
 end
@@ -336,19 +494,13 @@ local function deliver(thief: Player, slot: number)
 	if rt == nil or rt.carrying == nil then
 		return
 	end
-	local carry = rt.carrying :: {
-		item: GameState.OwnedItem,
-		fromUserId: number,
-		fromPlot: number,
-		model: Model,
-	}
+	local carry = rt.carrying :: Carry
 	local own = PlotService.plotOf(thief)
-	local root = rootOf(thief)
-	if own == nil or root == nil then
+	if own == nil or rootOf(thief) == nil then
 		return
 	end
 	local floor = own.PrimaryPart
-	if floor == nil or (root.Position - floor.Position).Magnitude > 40 then
+	if floor == nil or not d.AntiExploit.wasNear(thief, floor.Position, 40) then
 		Remotes.Toast:FireClient(
 			thief,
 			{ text = "Deliver it at your own base.", kind = "warning", seconds = 2 }
@@ -363,9 +515,7 @@ local function deliver(thief: Player, slot: number)
 		)
 		return
 	end
-	rt.carrying = nil
-	carry.model:Destroy()
-	setCarrySpeed(thief, false)
+	clearCarry(thief)
 	d.DataService.update(thief, function(raw)
 		(raw :: GameState.Profile).Stats.thefts += 1
 	end)
@@ -382,9 +532,7 @@ local function deliver(thief: Player, slot: number)
 	local victim = Players:GetPlayerByUserId(carry.fromUserId)
 	if victim then
 		Remotes.Toast:FireClient(victim, {
-			text = `{thief.DisplayName} got away with your {GameState.itemDef(carry.item.key) and (
-				GameState.itemDef(carry.item.key) :: GameState.Item
-			).name or carry.item.key}.`,
+			text = `{thief.DisplayName} got away with your {itemLabel(carry.item)}.`,
 			kind = "danger",
 			seconds = 4,
 		})
@@ -467,37 +615,108 @@ local function bindDeliverPrompt(plotIndex: number)
 	prompt.Parent = floor
 end
 
--- Owner touch = drop. Checked at 10 Hz from one Heartbeat (cheap: only carriers are scanned).
-local function checkTouches()
+-- Carrier tick at 10 Hz (one Heartbeat; only carriers are scanned):
+--   * re-assert WalkSpeed (client-writable) to base × carrySpeedMult;
+--   * server-sampled speed check: horizontal path speed over the last ~0.5 s above
+--     base × carrySpeedMult × tolerance drops the item back to the victim and flags (P0-1);
+--   * owner touch = drop.
+local function carrierMaxSpeed(thief: Player): number
+	return GameState.baseWalkSpeed(thief)
+		* GameConfig.theft.carrySpeedMult
+		* GameConfig.movement.tolerance
+end
+
+local function tickCarriers()
+	local d = requireDeps()
+	local now = os.clock()
 	for thief, rt in GameState.allRuntimes() do
 		if rt.carrying == nil then
 			continue
 		end
-		local carry = rt.carrying :: {
-			item: GameState.OwnedItem,
-			fromUserId: number,
-			fromPlot: number,
-			model: Model,
-		}
-		local victim = Players:GetPlayerByUserId(carry.fromUserId)
-		if victim == nil then
+		local carry = rt.carrying :: Carry
+		local thiefRoot = rootOf(thief)
+		if thiefRoot == nil then
 			continue
 		end
-		local thiefRoot = rootOf(thief)
-		local victimRoot = rootOf(victim)
-		if thiefRoot == nil or victimRoot == nil then
+		GameState.applyWalkSpeed(thief)
+		local ring = carryRings[thief]
+		if ring == nil then
+			ring = {}
+			carryRings[thief] = ring
+		end
+		local pos = thiefRoot.Position
+		Movement.push(
+			ring :: { Movement.Sample },
+			{ x = pos.X, y = pos.Y, z = pos.Z, t = now },
+			CARRY_RING
+		)
+		local exceeded, speed =
+			d.AntiExploit.speedExceeded(ring :: { Movement.Sample }, carrierMaxSpeed(thief))
+		if exceeded then
+			d.AntiExploit.flag(thief, "theft:speed", 10)
+			d.Log.warn(TAG, "carrier too fast", {
+				thief = thief.UserId,
+				speed = math.floor(speed),
+				max = carrierMaxSpeed(thief),
+			})
+			returnToVictim(thief, "too fast")
+			Mark.ok("speeddrop", `{thief.Name} {math.floor(speed)}`)
+			continue
+		end
+		local victim = Players:GetPlayerByUserId(carry.fromUserId)
+		local victimRoot = if victim then rootOf(victim) else nil
+		if victimRoot == nil then
 			continue
 		end
 		if (thiefRoot.Position - victimRoot.Position).Magnitude <= 4.5 then
 			local last = lastTouch[thief] or 0
-			if os.clock() - last > TOUCH_COOLDOWN then
-				lastTouch[thief] = os.clock()
+			if now - last > TOUCH_COOLDOWN then
+				lastTouch[thief] = now
 				if GameConfig.theft.dropOnHit then
 					returnToVictim(thief, "owner caught you")
-					Mark.ok("defense", `{victim.Name} caught {thief.Name}`)
+					Mark.ok("defense", `{(victim :: Player).Name} caught {thief.Name}`)
 				end
 			end
 		end
+	end
+end
+
+-- DataService.beforeRelease: runs inside the leaver's release, before EndSession.
+--   * the leaver was carrying -> item back to its victim;
+--   * someone was carrying FROM the leaver -> item into the leaver's Pocket (this save), and
+--     the carrier's hands are emptied (review P1-5).
+local function onBeforeRelease(player: Player)
+	local d = requireDeps()
+	local rt = GameState.runtime(player)
+	if rt ~= nil and rt.carrying ~= nil then
+		returnToVictim(player, "left")
+		Mark.ok("leave", "item returned")
+	end
+	for thief, thiefRt in GameState.allRuntimes() do
+		if thief == player or thiefRt.carrying == nil then
+			continue
+		end
+		local carry = thiefRt.carrying :: Carry
+		if carry.fromUserId ~= player.UserId then
+			continue
+		end
+		local saved = d.DataService.update(player, function(raw)
+			table.insert((raw :: GameState.Profile).Pocket, carry.item)
+		end)
+		if not saved then
+			d.Log.error(TAG, "victim left; carried item could not be pocketed", {
+				victim = player.UserId,
+				key = carry.item.key,
+			})
+		end
+		clearCarry(thief)
+		Remotes.Toast:FireClient(thief, {
+			text = `The owner left; the {itemLabel(carry.item)} went home with them.`,
+			kind = "info",
+			seconds = 3,
+		})
+		IncomeService.pushState(thief)
+		Mark.ok("victimleft", carry.item.key)
 	end
 end
 
@@ -506,11 +725,13 @@ end
 function TheftService.Init(dependencies: Deps)
 	deps = dependencies
 	IncomeService.addStateProvider(function(player, state)
+		-- Guard: providers run every 0.5 s and the profile may not be loaded yet (P1-7).
+		local pd = data(player)
+		if pd == nil then
+			return
+		end
 		state.newbieUntil = if TheftService.isNewbie(player)
-			then (
-				(data(player) :: GameState.Profile).Meta.createdAt
-				+ GameConfig.theft.newbieAuraHours * 3600
-			)
+			then pd.Meta.createdAt + GameConfig.theft.newbieAuraHours * 3600
 			else 0
 	end)
 end
@@ -543,17 +764,22 @@ function TheftService.Start()
 			end
 		end)
 	end
+	d.DataService.beforeRelease(function(player: Player)
+		onBeforeRelease(player)
+	end)
 	Players.PlayerAdded:Connect(bindPlayer)
 	for _, player in Players:GetPlayers() do
 		bindPlayer(player)
 	end
 	Players.PlayerRemoving:Connect(function(player: Player)
+		-- Backup for a leaver whose profile never loaded (beforeRelease did not run).
 		local rt = GameState.runtime(player)
 		if rt and rt.carrying ~= nil then
 			returnToVictim(player, "left")
 			Mark.ok("leave", "item returned")
 		end
 		lastTouch[player] = nil
+		carryRings[player] = nil
 	end)
 	local acc = 0
 	RunService.Heartbeat:Connect(function(dt: number)
@@ -562,7 +788,7 @@ function TheftService.Start()
 			return
 		end
 		acc = 0
-		checkTouches()
+		tickCarriers()
 	end)
 	d.Log.info(
 		TAG,

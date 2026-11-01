@@ -105,6 +105,9 @@ for _, entry in loaded do
 	end
 end
 
+-- Every controller's listeners are connected now: ask the server for the join snapshots.
+ClientNet.ready()
+
 Log.info(TAG, "started", {
 	controllers = #loaded,
 	device = Input.deviceClass(),

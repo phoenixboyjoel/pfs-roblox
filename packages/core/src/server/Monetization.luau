@@ -2,20 +2,31 @@
 -- Monetization: the one ProcessReceipt for the place, gamepass ownership cache, policy gates.
 --
 -- Dependencies arrive through `deps` so this module never requires DataService/Analytics at
--- load time (unit-testable, load-order-proof). Contract (docs/ARCHITECTURE.md §5):
---   * PurchaseGranted is returned ONLY after the product's grant succeeded AND the profile
---     was persisted through `deps.DataService.update` (ProfileStore keeps it in memory and
---     autosaves; `save` is attempted when exposed). Anything else -> NotProcessedYet.
---   * Receipt dedup via `deps.DataService.recordReceipt(player, purchaseId)` which returns
---     false when the id was already recorded (profile.Data.Receipts, pruned at 500).
+-- load time (unit-testable, load-order-proof). Receipt contract (2026-11, review P0-3; see
+-- shared/Receipts.luau and docs/BACKLOG.md):
+--   * ONE DataService.update writes `Receipts[id] = { at, granted = false }`, runs the
+--     product's `applyGrant(data, ...)` and sets `granted = true`. A save therefore contains
+--     either nothing, a pending record (effect not applied -> the retry re-runs the grant), or
+--     the effect plus a granted record. `afterGrant` (render/toasts) runs after the commit.
+--   * PurchaseGranted is returned ONLY once LastSavedData holds the id with granted == true
+--     (bounded wait; otherwise NotProcessedYet and Roblox retries; the retry sees "granted"
+--     in memory and only waits for the save).
+--   * `forgetReceipt` runs only when the grant DEFINITIVELY failed (policy block, no handler,
+--     hook returned false/errored). Never after a success, never because the player left.
+--   * Unknown product ids: NotProcessedYet at most UNKNOWN_PRODUCT_RETRIES times per receipt
+--     (in-memory, per server), then a logged ERROR and PurchaseGranted so a retired product
+--     cannot become a permanent retry loop (review P2-7).
 --   * Gamepass ownership: one `UserOwnsGamePassAsync` per player per pass per session, cached,
 --     refreshed on PromptGamePassPurchaseFinished and recorded in profile.Data.Passes.
 --   * PolicyService paid-random gate fails CLOSED (restricted) when the API errors.
 
 local MarketplaceService = game:GetService("MarketplaceService")
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local PolicyService = game:GetService("PolicyService")
 local RunService = game:GetService("RunService")
+
+local Receipts = require(ReplicatedStorage.PFS.Shared.Receipts)
 
 local Monetization = {}
 
@@ -38,7 +49,10 @@ export type Product = {
 	effect: { [string]: any },
 	paidRandom: boolean?,
 	adReward: boolean?,
-	-- Called as onPurchase(player, product, receipt?); return true only once fully applied.
+	-- Preferred: applied inside the receipt's DataService.update (no yields, no DataService).
+	applyGrant: ((data: any, player: Player, product: Product, receipt: any?) -> boolean)?,
+	afterGrant: ((player: Player, product: Product, receipt: any?) -> ())?,
+	-- Legacy: called as onPurchase(player, product, receipt?); not atomic with the receipt.
 	onPurchase: ((player: Player, product: Product, receipt: any?) -> boolean)?,
 }
 
@@ -103,6 +117,7 @@ local TAG = "Monetization"
 -- saves are async). 10 x 0.5s = 5s; Roblox retries the receipt if we return NotProcessedYet.
 local PERSIST_WAIT_TICKS = 10
 local PERSIST_WAIT_STEP = 0.5
+local UNKNOWN_PRODUCT_RETRIES = 3
 local AD_REWARD_CHANNEL: Enum.ProductPurchaseChannel? = (function()
 	local okEnum, value = pcall(function()
 		return (Enum :: any).ProductPurchaseChannel.AdReward
@@ -122,6 +137,8 @@ local policyCache: { [Player]: { [string]: any } } = {}
 local policyInflight: { [Player]: boolean } = {}
 -- Receipts being processed right now (closes the re-entrancy window inside one server).
 local inflightReceipts: { [string]: boolean } = {}
+-- purchaseId -> NotProcessedYet answers given for an unknown product id (per server).
+local unknownReceiptTries: { [string]: number } = {}
 -- Optional default grant when a product has no onPurchase; games set it from their
 -- economy service (`Monetization.setDefaultGrant`).
 local defaultGrant: GrantFn? = nil
@@ -427,44 +444,8 @@ local function receiptsOf(player: Player): { [string]: any }?
 	return nil
 end
 
-local function alreadyRecorded(player: Player, purchaseId: string): boolean
-	local receipts = receiptsOf(player)
-	return receipts ~= nil and receipts[purchaseId] ~= nil
-end
-
--- Record the receipt in the profile. Returns true when it was freshly recorded, false when
--- it was already there or the profile is missing. DataService.recordReceipt returns TRUE for
--- "already recorded" (its contract), so the result is inverted here.
-local function record(player: Player, purchaseId: string): boolean
-	local d = requireDeps()
-	if d.DataService.recordReceipt ~= nil then
-		local recordFn = d.DataService.recordReceipt :: (Player, string) -> boolean
-		local okRecord, already = pcall(recordFn, player, purchaseId)
-		if not okRecord then
-			d.Log.error(TAG, "recordReceipt failed", { err = tostring(already) })
-			return false
-		end
-		if already == true then
-			return false
-		end
-		-- recordReceipt also returns false when the profile is missing; confirm it landed.
-		return alreadyRecorded(player, purchaseId)
-	end
-	local fresh = false
-	local okUpdate = pcall(d.DataService.update, player, function(data: any)
-		if type(data) ~= "table" then
-			return
-		end
-		if type(data.Receipts) ~= "table" then
-			data.Receipts = {}
-		end
-		if data.Receipts[purchaseId] ~= nil then
-			return
-		end
-		data.Receipts[purchaseId] = os.time()
-		fresh = true
-	end)
-	return okUpdate and fresh
+local function statusOf(player: Player, purchaseId: string): Receipts.Status
+	return Receipts.status(receiptsOf(player), purchaseId)
 end
 
 local function unrecord(player: Player, purchaseId: string)
@@ -478,20 +459,16 @@ local function unrecord(player: Player, purchaseId: string)
 	end
 	pcall(d.DataService.update, player, function(data: any)
 		if type(data) == "table" and type(data.Receipts) == "table" then
-			data.Receipts[purchaseId] = nil
+			if Receipts.status(data.Receipts, purchaseId) == "pending" then
+				data.Receipts[purchaseId] = nil
+			end
 		end
 	end)
 end
 
--- Persist the profile so the grant survives a crash. Forces a ProfileStore save and, when
--- DataService can report it, waits (bounded) until the receipt id is in LastSavedData.
+-- Forces a save and waits (bounded) until LastSavedData holds the id with granted == true.
 local function persist(player: Player, purchaseId: string): boolean
 	local d = requireDeps()
-	-- A no-op update marks the profile touched; ProfileStore keeps it in memory + autosaves.
-	local okUpdate = pcall(d.DataService.update, player, function() end)
-	if not okUpdate then
-		return false
-	end
 	if d.DataService.save ~= nil then
 		local save = d.DataService.save :: (Player) -> any
 		local okSave, err = pcall(function()
@@ -525,10 +502,108 @@ local function persist(player: Player, purchaseId: string): boolean
 		)
 		return false
 	end
-	return true
+	-- No persistence probe: the in-memory granted record is the best available evidence.
+	return statusOf(player, purchaseId) == "granted"
 end
 
-local function grantProduct(player: Player, product: Product, receipt: ReceiptInfo): boolean
+type GrantOutcome = "granted" | "failed" | "noprofile"
+
+-- Atomic path: record pending, apply, mark granted, all in one update.
+local function grantAtomically(
+	player: Player,
+	product: Product,
+	receipt: ReceiptInfo,
+	key: string
+): GrantOutcome
+	local d = requireDeps()
+	local apply = product.applyGrant :: (any, Player, Product, any?) -> boolean
+	local outcome: GrantOutcome = "noprofile"
+	local okUpdate, ran = pcall(d.DataService.update, player, function(data: any)
+		if type(data.Receipts) ~= "table" then
+			data.Receipts = {}
+		end
+		if Receipts.status(data.Receipts, key) == "granted" then
+			outcome = "granted" -- a concurrent path already granted it
+			return
+		end
+		local entry = Receipts.mark(data.Receipts, key, false, os.time())
+		local okApply, applied = pcall(apply, data, player, product, receipt)
+		if okApply and applied == true then
+			entry.granted = true
+			outcome = "granted"
+		else
+			if not okApply then
+				d.Log.error(
+					TAG,
+					"applyGrant errored",
+					{ key = product.key, err = tostring(applied) }
+				)
+			end
+			outcome = "failed"
+		end
+	end)
+	if not okUpdate or ran ~= true then
+		-- Profile released / update refused: nothing was committed by us; keep any record so
+		-- the retry (on rejoin) re-runs the grant. Never forget here.
+		return if outcome == "failed" then "failed" else "noprofile"
+	end
+	return outcome
+end
+
+-- Legacy path for `onPurchase` / the default grant (yielding hooks): pending record, hook,
+-- granted record. A crash between the hook and the second update leaves a pending record
+-- whose retry re-runs the hook; prefer applyGrant for anything that must not double-grant.
+local function grantLegacy(
+	player: Player,
+	product: Product,
+	receipt: ReceiptInfo,
+	key: string,
+	fn: GrantFn
+): GrantOutcome
+	local d = requireDeps()
+	local recorded = false
+	pcall(d.DataService.update, player, function(data: any)
+		if type(data.Receipts) ~= "table" then
+			data.Receipts = {}
+		end
+		if Receipts.status(data.Receipts, key) == "none" then
+			Receipts.mark(data.Receipts, key, false, os.time())
+		end
+		recorded = true
+	end)
+	if not recorded then
+		return "noprofile"
+	end
+	local okGrant, granted = pcall(fn, player, product, receipt)
+	if not okGrant then
+		d.Log.error(TAG, "product grant errored", { key = product.key, err = tostring(granted) })
+		return "failed"
+	end
+	if granted ~= true then
+		return "failed"
+	end
+	local marked = false
+	pcall(d.DataService.update, player, function(data: any)
+		Receipts.mark(data.Receipts, key, true, os.time())
+		marked = true
+	end)
+	if not marked then
+		d.Log.error(
+			TAG,
+			"legacy grant applied but receipt could not be marked granted",
+			{ key = product.key, id = key }
+		)
+		return "noprofile"
+	end
+	return "granted"
+end
+
+local function grantProduct(
+	player: Player,
+	product: Product,
+	receipt: ReceiptInfo,
+	key: string
+): GrantOutcome
 	local d = requireDeps()
 	if product.paidRandom and not Monetization.canShowPaidRandom(player) then
 		-- Server-side enforcement regardless of how the prompt was reached.
@@ -538,7 +613,10 @@ local function grantProduct(player: Player, product: Product, receipt: ReceiptIn
 			"paid-random grant blocked by policy",
 			{ key = product.key, userId = player.UserId }
 		)
-		return false
+		return "failed"
+	end
+	if product.applyGrant ~= nil then
+		return grantAtomically(player, product, receipt, key)
 	end
 	-- Product hooks are typed (player, product) in Products; the receipt is passed as a third
 	-- argument so ad-reward hooks (RewardedVideo.grantFor) can verify the purchase channel.
@@ -547,14 +625,26 @@ local function grantProduct(player: Player, product: Product, receipt: ReceiptIn
 		else defaultGrant
 	if fn == nil then
 		d.Log.error(TAG, "no grant handler for product", { key = product.key })
-		return false
+		return "failed"
 	end
-	local okGrant, granted = pcall(fn, player, product, receipt)
-	if not okGrant then
-		d.Log.error(TAG, "product grant errored", { key = product.key, err = tostring(granted) })
-		return false
+	return grantLegacy(player, product, receipt, key, fn :: GrantFn)
+end
+
+local function runAfterGrant(player: Player, product: Product, receipt: ReceiptInfo)
+	if product.afterGrant == nil then
+		return
 	end
-	return granted == true
+	local after = product.afterGrant :: (Player, Product, any?) -> ()
+	local okAfter, err = pcall(function()
+		after(player, product, receipt)
+	end)
+	if not okAfter then
+		requireDeps().Log.error(
+			TAG,
+			"afterGrant errored",
+			{ key = product.key, err = tostring(err) }
+		)
+	end
 end
 
 -- The single ProcessReceipt for the place. Exposed for tests and for RewardedVideo (which
@@ -568,6 +658,27 @@ function Monetization.processReceipt(receipt: ReceiptInfo): Enum.ProductPurchase
 	if not enabled then
 		return NotYet
 	end
+	local key = receiptKey(receipt)
+	local product = cat.byProductId[receipt.ProductId]
+	if product == nil then
+		local tries = (unknownReceiptTries[key] or 0) + 1
+		unknownReceiptTries[key] = tries
+		if tries <= UNKNOWN_PRODUCT_RETRIES then
+			d.Log.warn(
+				TAG,
+				"receipt for unknown product id",
+				{ productId = receipt.ProductId, id = key, tries = tries }
+			)
+			return NotYet
+		end
+		d.Log.error(TAG, "unknown product id after retries; acknowledging receipt", {
+			productId = receipt.ProductId,
+			id = key,
+			playerId = receipt.PlayerId,
+		})
+		unknownReceiptTries[key] = nil
+		return Granted
+	end
 	local player = Players:GetPlayerByUserId(receipt.PlayerId)
 	if player == nil then
 		-- Roblox retries when the player rejoins.
@@ -577,36 +688,31 @@ function Monetization.processReceipt(receipt: ReceiptInfo): Enum.ProductPurchase
 	if profile == nil then
 		return NotYet
 	end
-	local key = receiptKey(receipt)
 	if inflightReceipts[key] then
-		return NotYet
-	end
-	local product = cat.byProductId[receipt.ProductId]
-	if product == nil then
-		d.Log.warn(TAG, "receipt for unknown product id", { productId = receipt.ProductId })
 		return NotYet
 	end
 
 	inflightReceipts[key] = true
 	local okFlow, decision = pcall(function(): Enum.ProductPurchaseDecision
-		if alreadyRecorded(player, key) then
-			-- Granted earlier; confirm once persisted.
+		if statusOf(player, key) == "granted" then
+			-- Effect already applied (this session or a saved earlier one); confirm once saved.
 			d.Analytics.custom(player, "ReceiptDuplicate", 1, { key = product.key })
 			return if persist(player, key) then Granted else NotYet
 		end
-		-- Pre-mark so a concurrent retry sees "already processed"; roll back on failure.
-		if not record(player, key) then
-			return if persist(player, key) then Granted else NotYet
-		end
-		local granted = grantProduct(player, product, receipt)
-		if not granted or player.Parent == nil then
+		-- "none" or "pending": (re-)run the grant. A pending record means an earlier attempt
+		-- never confirmed its effect, so running again is the correct (single) grant.
+		local outcome = grantProduct(player, product, receipt, key)
+		if outcome == "failed" then
 			unrecord(player, key)
 			d.Analytics.custom(player, "ProductGrantFailed", 1, { key = product.key })
 			return NotYet
 		end
+		if outcome == "noprofile" then
+			return NotYet
+		end
+		runAfterGrant(player, product, receipt)
 		if not persist(player, key) then
-			-- Grant lives in memory and the receipt is marked; Roblox retries and the
-			-- duplicate branch confirms once a save succeeds.
+			-- Granted in memory; Roblox retries and the duplicate branch confirms once saved.
 			return NotYet
 		end
 		local isAd = AD_REWARD_CHANNEL ~= nil
@@ -772,6 +878,7 @@ function Monetization.reset()
 	table.clear(policyCache)
 	table.clear(policyInflight)
 	table.clear(inflightReceipts)
+	table.clear(unknownReceiptTries)
 	table.clear(ownershipListeners)
 end
 

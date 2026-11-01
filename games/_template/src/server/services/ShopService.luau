@@ -1,9 +1,10 @@
 --!strict
 -- ShopService: wires the GameConfig product catalog into core Monetization. Pass grants
 -- (cashMult / lockBonus) are read live by IncomeService and LockService from Products.combineGrants
--- so nothing needs to happen on grant except the Speed Coil tool and a re-render. Dev product
--- effects (cash packs, lucky roll, rebirth skip, ad reward) are applied here through the
--- product `onPurchase` hooks installed at Init. `Shop_Prompt` -> Monetization.prompt.
+-- so nothing needs to happen on grant except the Speed Coil and a re-render. Dev product effects
+-- (cash packs, lucky roll, rebirth skip, ad reward) are installed at Init as `applyGrant` (runs
+-- inside the receipt's DataService.update, atomic with the receipt record) + `afterGrant`
+-- (render/toast after the commit). `Shop_Prompt` -> Monetization.prompt.
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -11,11 +12,13 @@ local ServerScriptService = game:GetService("ServerScriptService")
 
 local Shared = ReplicatedStorage.PFS.Shared
 local Products = require(Shared.Products)
+local Economy = require(Shared.Economy)
 local AnalyticsEvents = require(Shared.AnalyticsEvents)
 local Format = require(Shared.Format)
 
 local GameConfig = require(ReplicatedStorage.Game.Shared.GameConfig)
 local Remotes = require(ReplicatedStorage.Game.Shared.Remotes)
+local GameState = require(script.Parent.GameState)
 local IncomeService = require(script.Parent.IncomeService)
 local SpawnService = require(script.Parent.SpawnService)
 local RebirthService = require(script.Parent.RebirthService)
@@ -28,11 +31,11 @@ export type Deps = {
 	DataService: typeof(require(ServerScriptService.PFS.Server.DataService)),
 	Analytics: typeof(require(ServerScriptService.PFS.Server.Analytics)),
 	Monetization: typeof(require(ServerScriptService.PFS.Server.Monetization)),
+	AntiExploit: typeof(require(ServerScriptService.PFS.Server.AntiExploit)),
 	RewardedVideo: typeof(require(ServerScriptService.PFS.Server.RewardedVideo)),
 }
 
 local TAG = "Shop"
-local SPEED_COIL_SPEED = 24
 local AD_PLACEMENT = "shop_free_cash"
 
 local deps: Deps? = nil
@@ -43,41 +46,69 @@ local function requireDeps(): Deps
 	return deps :: Deps
 end
 
--- Speed Coil: a plain WalkSpeed bump applied on every spawn while the pass is owned. Uses a
--- Humanoid attribute rather than a Tool so it stacks cleanly with the carry slowdown.
+-- Speed Coil: raises the server-owned `BaseWalkSpeed`; GameState.applyWalkSpeed derives the
+-- effective speed (× carrySpeedMult while carrying), so the coil can never undo the carry
+-- slowdown (review P1-10).
 local function applySpeedCoil(player: Player)
 	local d = requireDeps()
 	if not d.Monetization.owns(player, "speedCoil") then
 		return
 	end
-	local character = player.Character
-	local humanoid = if character then character:FindFirstChildOfClass("Humanoid") else nil
+	local humanoid = GameState.humanoidOf(player)
 	if humanoid then
-		humanoid.WalkSpeed = SPEED_COIL_SPEED
 		humanoid:SetAttribute("SpeedCoil", true)
-		-- TheftService restores to this after a carry instead of the StarterPlayer default.
-		humanoid:SetAttribute("BaseWalkSpeed", SPEED_COIL_SPEED)
+		GameState.setBaseWalkSpeed(player, GameConfig.movement.speedCoilWalkSpeed)
 	end
 end
 
-local function grantCash(player: Player, product: Products.Product): boolean
-	local amount = product.effect.cash or 0
-	if amount <= 0 then
+-- Cash packs scale by rebirth so the pack stays relevant late (research: genre practice).
+local function scaledCash(product: Products.Product, rebirths: number): number
+	return math.floor((product.effect.cash or 0) * (1 + 0.5 * rebirths))
+end
+
+-- applyGrant half (inside the receipt update; no yields, no DataService calls).
+local function applyCash(data: any, player: Player, product: Products.Product): boolean
+	if (product.effect.cash or 0) <= 0 then
 		return false
 	end
-	-- Scale cash packs by rebirth so the pack stays relevant late (research: genre practice).
-	local profile = requireDeps().DataService.get(player)
+	local amount = scaledCash(product, data.Rebirths or 0)
+	requireDeps().AntiExploit.expectCurrencyJump(player, 3)
+	data.Cash = Economy.clampCurrency((data.Cash or 0) + amount)
+	return true
+end
+
+-- afterGrant half (after the commit).
+local function afterCash(player: Player, product: Products.Product)
+	local d = requireDeps()
+	local profile = d.DataService.get(player)
 	local rebirths = if profile then (profile.Data :: any).Rebirths or 0 else 0
-	local scaled = math.floor(amount * (1 + 0.5 * rebirths))
-	IncomeService.addCash(player, scaled, product.key, AnalyticsEvents.Transaction.IAP)
+	local amount = scaledCash(product, rebirths)
+	d.Analytics.economy(
+		player,
+		"Source",
+		AnalyticsEvents.Currency.Cash,
+		amount,
+		IncomeService.cash(player),
+		AnalyticsEvents.Transaction.IAP,
+		product.key,
+		nil
+	)
 	Remotes.Toast:FireClient(player, {
-		text = `+{Format.abbrev(scaled)} {GameConfig.theme.currencyName}!`,
+		text = `+{Format.abbrev(amount)} {GameConfig.theme.currencyName}!`,
 		kind = "success",
 		seconds = 3,
 		sound = "coin",
 	})
 	IncomeService.pushState(player)
-	return true
+end
+
+-- Results of in-update grants, handed to the matching afterGrant (keyed by purchase id).
+type RollResult = { item: GameState.OwnedItem, placement: IncomeService.Placement, value: number }
+local rollResults: { [string]: RollResult } = {}
+local rebirthResults: { [string]: { count: number } } = {}
+
+local function receiptId(receipt: any?): string
+	return if receipt ~= nil then tostring(receipt.PurchaseId) else "local"
 end
 
 local function installHooks()
@@ -85,33 +116,77 @@ local function installHooks()
 	for _, product in catalog.products do
 		local effect = product.effect
 		if product.adReward then
-			-- RewardedVideo.grantFor verifies the receipt channel before paying.
-			product.onPurchase = requireDeps().RewardedVideo.grantFor(
+			-- RewardedVideo verifies the receipt channel before paying.
+			product.applyGrant = requireDeps().RewardedVideo.applyGrantFor(
 				AD_PLACEMENT,
-				function(player: Player): boolean
-					return grantCash(player, product)
+				function(data: any, player: Player): boolean
+					return applyCash(data, player, product)
 				end
 			)
+			product.afterGrant = function(player: Player, p: Products.Product)
+				afterCash(player, p)
+			end
 		elseif effect.cash ~= nil then
-			product.onPurchase = function(player: Player, p: Products.Product): boolean
-				return grantCash(player, p)
+			product.applyGrant = function(data: any, player: Player, p: Products.Product): boolean
+				return applyCash(data, player, p)
+			end
+			product.afterGrant = function(player: Player, p: Products.Product)
+				afterCash(player, p)
 			end
 		elseif effect.luckyBlock ~= nil then
-			product.onPurchase = function(player: Player, p: Products.Product): boolean
-				local item = SpawnService.luckyRoll(
+			product.applyGrant = function(
+				data: any,
+				player: Player,
+				p: Products.Product,
+				receipt: any?
+			): boolean
+				local item, placement, value = SpawnService.luckyRollInData(
+					data,
 					player,
 					(p.effect.luckyBlock :: { minRarity: string }).minRarity
 				)
+				rollResults[receiptId(receipt)] =
+					{ item = item, placement = placement :: IncomeService.Placement, value = value }
+				return true
+			end
+			product.afterGrant = function(player: Player, _p: Products.Product, receipt: any?)
+				local id = receiptId(receipt)
+				local result = rollResults[id]
+				rollResults[id] = nil
+				if result == nil then
+					return
+				end
+				IncomeService.afterPlaced(player, result.item, result.placement, result.value)
+				local def = GameState.itemDef(result.item.key)
 				Remotes.Toast:FireClient(player, {
-					text = `Lucky Roll: {item.mutation ~= "None" and item.mutation .. " " or ""}{item.key}!`,
+					text = `Lucky Roll: {if result.item.mutation ~= "None"
+						then result.item.mutation .. " "
+						else ""}{if def then def.name else result.item.key}!`,
 					kind = "rarity",
 					seconds = 4,
 				})
-				return true
 			end
 		elseif effect.rebirthSkip ~= nil then
-			product.onPurchase = function(player: Player, p: Products.Product): boolean
-				return RebirthService.grantFree(player, p.effect.rebirthSkip or 1)
+			product.applyGrant = function(
+				data: any,
+				_player: Player,
+				p: Products.Product,
+				receipt: any?
+			): boolean
+				local ok, newCount =
+					RebirthService.applyInData(data, p.effect.rebirthSkip or 1, true)
+				if ok then
+					rebirthResults[receiptId(receipt)] = { count = newCount }
+				end
+				return ok
+			end
+			product.afterGrant = function(player: Player, _p: Products.Product, receipt: any?)
+				local id = receiptId(receipt)
+				local result = rebirthResults[id]
+				rebirthResults[id] = nil
+				if result ~= nil then
+					RebirthService.afterRebirth(player, result.count, 0, true)
+				end
 			end
 		end
 	end

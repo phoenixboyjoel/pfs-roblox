@@ -364,6 +364,30 @@ function RewardedVideo.grantFor(
 	end
 end
 
+-- applyGrant-shaped variant (receipt contract 2026-11): `fn(data, player)` runs inside the
+-- receipt's DataService.update and must not yield or call DataService. Pays only for receipts
+-- verified as ad views.
+function RewardedVideo.applyGrantFor(
+	key: string,
+	fn: (data: any, player: Player) -> boolean
+): (
+	data: any,
+	player: Player,
+	product: any,
+	receipt: any?
+) -> boolean
+	return function(data: any, player: Player, _product: any, receipt: any?): boolean
+		local placement = placements[key]
+		if placement == nil then
+			return false
+		end
+		if receipt ~= nil and not RewardedVideo.verifyReceipt(player, receipt) then
+			return false
+		end
+		return fn(data, player) == true
+	end
+end
+
 function RewardedVideo.onRewarded(fn: (player: Player, placement: Placement) -> ()): () -> ()
 	table.insert(onRewardedListeners, fn)
 	return function()

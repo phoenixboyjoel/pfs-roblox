@@ -16,6 +16,7 @@ local Format = require(Shared.Format)
 local Appointment = require(Shared.Appointment)
 local AnalyticsEvents = require(Shared.AnalyticsEvents)
 local Products = require(Shared.Products)
+local Mutations = require(Shared.Mutations)
 
 local GameConfig = require(ReplicatedStorage.Game.Shared.GameConfig)
 local Remotes = require(ReplicatedStorage.Game.Shared.Remotes)
@@ -34,10 +35,13 @@ export type Deps = {
 	LiveOps: typeof(require(ServerScriptService.PFS.Server.LiveOps)),
 	GroupPerk: typeof(require(ServerScriptService.PFS.Server.GroupPerk)),
 	Leaderboards: typeof(require(ServerScriptService.PFS.Server.Leaderboards)),
+	Net: typeof(require(Shared.Net)),
 }
 
 local TAG = "Income"
 local HUD_HZ = 2
+-- Backup LastSeen stamp; the authoritative one is written in DataService.beforeRelease.
+local LAST_SEEN_STAMP_SECONDS = 30
 local LEADERBOARD = "Cash"
 
 local deps: Deps? = nil
@@ -71,6 +75,13 @@ function IncomeService.passMult(player: Player): number
 	return mult * d.LiveOps.income() * d.GroupPerk.income(player)
 end
 
+-- Pass-only multiplier (no LiveOps, admin TempMult or group perk): what offline accrual pays.
+function IncomeService.passOnlyMult(player: Player): number
+	local d = requireDeps()
+	local grant = Products.combineGrants(GameConfig.products, d.Monetization.ownedKeys(player))
+	return grant.cashMult or 1
+end
+
 function IncomeService.rebirthMult(player: Player): number
 	local data = profileData(player)
 	return Economy.rebirthMultiplier(if data then data.Rebirths else 0)
@@ -98,11 +109,28 @@ function IncomeService.recompute(player: Player): number
 	end
 	rt.incomePerSec = Economy.clampCurrency(total)
 	data.LastIncome = rt.incomePerSec
+	data.LastBaseIncome = IncomeService.baseIncome(player)
 	if total > 0 and not rt.firedFunnel.income then
 		rt.firedFunnel.income = true
 		Mark.ok("income", Format.abbrev(total))
 	end
 	return rt.incomePerSec
+end
+
+-- Income/sec from Slots × rebirth × passes only. Offline accrual is paid from this, never from
+-- the live rate (which includes LiveOps events and admin multipliers that may have ended).
+function IncomeService.baseIncome(player: Player): number
+	local data = profileData(player)
+	if data == nil then
+		return 0
+	end
+	local rebirth = IncomeService.rebirthMult(player)
+	local pass = IncomeService.passOnlyMult(player)
+	local total = 0
+	for _, item in data.Slots do
+		total += GameState.itemIncome(item, rebirth, pass)
+	end
+	return Economy.clampCurrency(total)
 end
 
 function IncomeService.incomeOf(player: Player): number
@@ -227,6 +255,135 @@ function IncomeService.renderAll(player: Player)
 	end
 end
 
+-- Re-renders one slot from profile data (after an in-update removal/placement).
+function IncomeService.refreshSlot(player: Player, slot: number)
+	local data = profileData(player)
+	renderSlot(player, slot, if data then data.Slots[GameState.slotKey(slot)] else nil)
+end
+
+-- In-update helpers ---------------------------------------------------------------------------
+-- These mutate the `data` table handed to a DataService.update callback. They never yield and
+-- never call DataService (the mutex is not re-entrant), so grant paths can apply an effect and
+-- stamp its receipt / code in ONE update (review P0-3, P1-4, P1-11). Call the matching
+-- after-commit helper (refreshSlot / renderAll / recompute / pushState) once the update returns.
+
+export type Placement = "slot" | "pocket" | "refund"
+
+export type PlaceOptions = {
+	-- Ignore pocketMax (victim getting their own item back, paid grants): never refund.
+	allowOverflow: boolean?,
+}
+
+-- Cash an overflowing item is refunded at (pocketOverflowRefund × price × mutation).
+function IncomeService.overflowRefund(item: GameState.OwnedItem): number
+	local def = GameState.itemDef(item.key)
+	if def == nil then
+		return 0
+	end
+	return math.floor(
+		def.price * Mutations.multiplier(item.mutation) * GameConfig.plot.pocketOverflowRefund
+	)
+end
+
+-- Places `item`: requested slot (0/nil = first free) → pocket (bounded by pocketMax unless
+-- allowOverflow) → refund. Returns where it went and the slot / pocket index / cash refunded.
+function IncomeService.placeInData(
+	data: GameState.Profile,
+	player: Player,
+	item: GameState.OwnedItem,
+	slot: number?,
+	options: PlaceOptions?
+): (Placement, number)
+	local count = IncomeService.slotCount(player)
+	local target = slot
+	if target == nil or target == 0 or data.Slots[GameState.slotKey(target)] ~= nil then
+		target = GameState.firstFreeSlot(data, count)
+	end
+	if target ~= nil and target <= count then
+		data.Slots[GameState.slotKey(target)] = item
+		data.Stats.placed += 1
+		return "slot" :: Placement, target
+	end
+	local allowOverflow = options ~= nil and options.allowOverflow == true
+	if allowOverflow or #data.Pocket < GameConfig.plot.pocketMax then
+		table.insert(data.Pocket, item)
+		return "pocket" :: Placement, #data.Pocket
+	end
+	local refund = IncomeService.overflowRefund(item)
+	data.Cash = Economy.clampCurrency((data.Cash or 0) + refund)
+	return "refund" :: Placement, refund
+end
+
+-- After-commit half of placeInData: renders, recomputes, toasts and pushes HUD state.
+function IncomeService.afterPlaced(
+	player: Player,
+	item: GameState.OwnedItem,
+	placement: Placement,
+	value: number
+)
+	local def = GameState.itemDef(item.key)
+	local label = if def then def.name else item.key
+	if placement == "slot" then
+		renderSlot(player, value, item)
+		IncomeService.recompute(player)
+		local rt = GameState.runtime(player)
+		if rt and not rt.firedFunnel.place then
+			rt.firedFunnel.place = true
+			requireDeps().Analytics.funnel(
+				player,
+				AnalyticsEvents.FunnelStep.FirstPlace,
+				"FirstPlace"
+			)
+			Mark.ok("place", `{item.key} slot{value}`)
+		end
+	elseif placement == "pocket" then
+		Remotes.Toast:FireClient(player, {
+			text = `{label} is in your pocket. Rebirth for more slots!`,
+			kind = "info",
+			seconds = 4,
+		})
+	else
+		Remotes.Toast:FireClient(player, {
+			text = `Pocket full! {label} sold for {Format.abbrev(value)} {GameConfig.theme.currencyName}.`,
+			kind = "warning",
+			seconds = 4,
+		})
+		Mark.ok("pocketfull", `{item.key} refund {value}`)
+	end
+	IncomeService.pushState(player)
+end
+
+-- Gives `item` in one update (slot → pocket → refund) and runs the after-commit half. Returns
+-- the placement, or nil when the profile is gone.
+function IncomeService.giveItem(
+	player: Player,
+	item: GameState.OwnedItem,
+	slot: number?,
+	options: PlaceOptions?
+): Placement?
+	local placement: Placement? = nil
+	local value = 0
+	requireDeps().DataService.update(player, function(raw)
+		placement, value =
+			IncomeService.placeInData(raw :: GameState.Profile, player, item, slot, options)
+	end)
+	if placement == nil then
+		return nil
+	end
+	IncomeService.afterPlaced(player, item, placement :: Placement, value)
+	return placement
+end
+
+-- True when another item would neither fit a slot nor the pocket (buy pre-check).
+function IncomeService.isFull(player: Player): boolean
+	local data = profileData(player)
+	if data == nil then
+		return true
+	end
+	return GameState.firstFreeSlot(data, IncomeService.slotCount(player)) == nil
+		and #data.Pocket >= GameConfig.plot.pocketMax
+end
+
 -- Places an item in `slot` (0/nil = first free). Returns the slot used or nil when full.
 function IncomeService.placeItem(player: Player, item: GameState.OwnedItem, slot: number?): number?
 	local d = requireDeps()
@@ -288,21 +445,54 @@ function IncomeService.itemAt(player: Player, slot: number): GameState.OwnedItem
 	return if data then data.Slots[GameState.slotKey(slot)] else nil
 end
 
--- Pocket (items bought while the base is full).
-function IncomeService.pocketAdd(player: Player, item: GameState.OwnedItem)
+-- Pocket (items bought while the base is full). Bounded by pocketMax unless allowOverflow.
+-- Returns false when the pocket is full (caller refunds or keeps the item elsewhere).
+function IncomeService.pocketAdd(
+	player: Player,
+	item: GameState.OwnedItem,
+	options: PlaceOptions?
+): boolean
+	local added = false
+	local allowOverflow = options ~= nil and options.allowOverflow == true
 	requireDeps().DataService.update(player, function(raw)
 		local data = raw :: GameState.Profile
-		table.insert(data.Pocket, item)
+		if allowOverflow or #data.Pocket < GameConfig.plot.pocketMax then
+			table.insert(data.Pocket, item)
+			added = true
+		end
 	end)
+	return added
 end
 
-function IncomeService.pocketTake(player: Player, index: number): GameState.OwnedItem?
-	local taken: GameState.OwnedItem? = nil
+-- Moves pocket item `index` into own slot `slot` (0 = first free) in ONE update so a failed
+-- placement can never lose or duplicate the item (review P1-12). Returns the slot used.
+function IncomeService.placeFromPocket(player: Player, index: number, slot: number): number?
+	local used: number? = nil
+	local item: GameState.OwnedItem? = nil
 	requireDeps().DataService.update(player, function(raw)
 		local data = raw :: GameState.Profile
-		taken = table.remove(data.Pocket, index)
+		local candidate = data.Pocket[index]
+		if candidate == nil then
+			return
+		end
+		local count = IncomeService.slotCount(player)
+		local target: number? = slot
+		if target == nil or target == 0 or data.Slots[GameState.slotKey(target)] ~= nil then
+			target = GameState.firstFreeSlot(data, count)
+		end
+		if target == nil or target > count then
+			return
+		end
+		table.remove(data.Pocket, index)
+		data.Slots[GameState.slotKey(target)] = candidate
+		data.Stats.placed += 1
+		used = target
+		item = candidate
 	end)
-	return taken
+	if used ~= nil and item ~= nil then
+		IncomeService.afterPlaced(player, item :: GameState.OwnedItem, "slot", used :: number)
+	end
+	return used
 end
 
 -- Offline accrual ----------------------------------------------------------------------------
@@ -315,7 +505,9 @@ function IncomeService.applyOffline(player: Player, secondsAway: number): number
 	end
 	local grant = Products.combineGrants(GameConfig.products, d.Monetization.ownedKeys(player))
 	local capHours = math.max(GameConfig.economy.offlineCapHours, grant.offlineCapHours or 0)
-	local income = data.LastIncome or 0
+	-- Base rate only (Slots × rebirth × passes): an event or admin multiplier that was live at
+	-- logout must not pay for the hours after it ended (review P1-2).
+	local income = IncomeService.baseIncome(player)
 	local award =
 		Economy.offlineAccrual(income, secondsAway, capHours, GameConfig.economy.offlineEfficiency)
 	if award >= 1 then
@@ -469,9 +661,20 @@ function IncomeService.Start()
 	d.DataService.onReleased(function(player: Player)
 		d.AntiExploit.unwatchCurrency(player)
 	end)
+	-- First HUD snapshot once the client's HUD_State listener exists (review P1-9); the 2 Hz
+	-- push keeps it fresh afterwards.
+	d.Net.onClientReady(function(player: Player)
+		IncomeService.pushState(player)
+	end)
+	-- Exit time for offline accrual, written inside release before EndSession saves.
+	d.DataService.beforeRelease(function(_player: Player, profile)
+		local data = profile.Data :: any
+		data.LastSeen = os.time()
+	end)
 	-- 1 Hz accrual + 2 Hz HUD push from one Heartbeat.
 	local accrueAcc = 0
 	local pushAcc = 0
+	local stampAcc = 0
 	RunService.Heartbeat:Connect(function(dt: number)
 		accrueAcc += dt
 		pushAcc += dt
@@ -481,8 +684,14 @@ function IncomeService.Start()
 			return
 		end
 		local accrueDt = accrueAcc
+		local doStamp = false
 		if doAccrue then
 			accrueAcc = 0
+			stampAcc += accrueDt
+			if stampAcc >= LAST_SEEN_STAMP_SECONDS then
+				stampAcc = 0
+				doStamp = true
+			end
 		end
 		if doPush then
 			pushAcc = 0
@@ -493,8 +702,8 @@ function IncomeService.Start()
 				continue
 			end
 			if doAccrue then
-				-- LastSeen is stamped every second so offline accrual starts from the real
-				-- exit time without a PlayerRemoving race against DataService's release.
+				-- LastSeen: authoritative stamp in beforeRelease; this 30 s stamp is the
+				-- backup for a crash (offline accrual then starts at most 30 s early).
 				d.DataService.update(player, function(raw)
 					local data = raw :: any
 					if rt.incomePerSec > 0 then
@@ -502,7 +711,9 @@ function IncomeService.Start()
 							Economy.clampCurrency((data.Cash or 0) + rt.incomePerSec * accrueDt)
 					end
 					data.Stats.playSeconds += accrueDt
-					data.LastSeen = os.time()
+					if doStamp then
+						data.LastSeen = os.time()
+					end
 				end)
 				if rt.incomePerSec > 0 then
 					d.Leaderboards.submit(LEADERBOARD, player, IncomeService.cash(player))

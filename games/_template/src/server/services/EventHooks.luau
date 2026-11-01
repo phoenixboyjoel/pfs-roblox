@@ -1,8 +1,9 @@
 --!strict
 -- EventHooks: LiveOps glue. Registers the template's event-only mutation tiers, schedules the
--- weekly "admin abuse" window the research calls for (Saturday 2–3 PM ET, before the 3 PM
--- update), and turns every LiveOps state change into a Toast broadcast + an income recompute
--- (because LiveOps.income() multiplies every placed item).
+-- weekly "admin abuse" window the research calls for (Saturday 2 PM ET, before the 3 PM
+-- update) from GameConfig.liveOps.adminAbuse, which is stated in UTC (see the DST note there),
+-- and turns every LiveOps state change into a Toast broadcast + an income recompute (because
+-- LiveOps.income() multiplies every placed item).
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -10,6 +11,9 @@ local ServerScriptService = game:GetService("ServerScriptService")
 
 local Shared = ReplicatedStorage.PFS.Shared
 local Mutations = require(Shared.Mutations)
+local Appointment = require(Shared.Appointment)
+
+local GameConfig = require(ReplicatedStorage.Game.Shared.GameConfig)
 
 local Remotes = require(ReplicatedStorage.Game.Shared.Remotes)
 local IncomeService = require(script.Parent.IncomeService)
@@ -22,40 +26,31 @@ export type Deps = {
 }
 
 local TAG = "EventHooks"
--- Saturday 14:00–15:00 America/New_York expressed as UTC (EDT = UTC-4, so 18:00–19:00 UTC).
--- The window recurs: EventHooks re-schedules the next occurrence after each one ends.
-local WEEK = 7 * 24 * 3600
-local SAT_1400_ET_UTC_OFFSET = 18 * 3600
 
 local deps: Deps? = nil
 local started = false
 local wasActive: { [string]: boolean } = {}
 
--- Unix time of the next Saturday 18:00 UTC strictly after `now`.
-local function nextSaturdayWindow(now: number): number
-	-- Unix epoch (Thu 1970-01-01) -> Saturday is day index 2 within the 7-day cycle from epoch.
-	local dayIndexEpoch = 2
-	local daysSinceEpoch = now // 86400
-	local cycle = (daysSinceEpoch - dayIndexEpoch) % 7
-	local saturday = (daysSinceEpoch - cycle) * 86400 + SAT_1400_ET_UTC_OFFSET
-	if saturday <= now then
-		saturday += WEEK
-	end
-	return saturday
+-- Unix time of the next admin-abuse window start strictly after `now` (UTC, no DST logic:
+-- the GameConfig hour is moved twice a year; see GameConfig.liveOps).
+local function nextAdminAbuseWindow(now: number): number
+	local cfg = GameConfig.liveOps.adminAbuse
+	return Appointment.nextWeeklyUtc(now, cfg.weekdayUtc, cfg.startHourUtc)
 end
 
 local function scheduleAdminAbuse()
 	local d = deps :: Deps
-	local startsAt = nextSaturdayWindow(os.time())
+	local startsAt = nextAdminAbuseWindow(os.time())
+	local seconds = GameConfig.liveOps.adminAbuse.durationMinutes * 60
 	d.LiveOps.schedule({
 		name = "AdminAbuse",
 		startsAt = startsAt,
-		endsAt = startsAt + 3600,
+		endsAt = startsAt + seconds,
 		luckBoost = 2,
 		incomeBoost = 1.5,
 		mutationBoost = { Lava = 0.08, Galaxy = 0.03 },
 		banner = "ADMIN ABUSE HOUR: 2x luck, event mutations rolling!",
-		durationSeconds = 3600,
+		durationSeconds = seconds,
 	})
 end
 

@@ -62,8 +62,13 @@ function LockService.durationFor(player: Player): number
 	local rebirths = if profile then (profile.Data :: any).Rebirths or 0 else 0
 	local grant = Products.combineGrants(GameConfig.products, d.Monetization.ownedKeys(player))
 	local cfg = GameConfig.lock
-	local vip = if grant.vip then cfg.vipBonusSeconds else 0
-	return cfg.baseSeconds + cfg.perRebirthSeconds * rebirths + (grant.lockBonusSeconds or 0) + vip
+	-- VIP bonus applied ONCE (review P2-6): the pass grant's lockBonusSeconds when it has one,
+	-- else GameConfig.lock.vipBonusSeconds for a VIP grant without its own number.
+	local bonus = grant.lockBonusSeconds
+	if bonus == nil then
+		bonus = if grant.vip then cfg.vipBonusSeconds else 0
+	end
+	return cfg.baseSeconds + cfg.perRebirthSeconds * rebirths + (bonus or 0)
 end
 
 function LockService.isLocked(player: Player): boolean
@@ -115,6 +120,39 @@ local function applyDoorState(player: Player, locked: boolean)
 	PlotService.setDoor(rt.plotIndex, locked)
 end
 
+-- Opens the door once the synced clock says the lock is over. The thread is cosmetic only: the
+-- lock itself is `rt.lockEndsAt > Appointment.syncedNow()` (one clock, review P1-8), so a clock
+-- step or a late thread can never extend or shorten a lock; on wake the thread re-validates
+-- against the clock and sleeps again if it woke early.
+local function expiryLoop(player: Player, endsAt: number)
+	local d = requireDeps()
+	while true do
+		local remaining = endsAt - Appointment.syncedNow()
+		if remaining <= 0 then
+			break
+		end
+		task.wait(remaining)
+	end
+	expiryThreads[player] = nil
+	if player.Parent == nil then
+		return
+	end
+	local current = GameState.runtime(player)
+	if current == nil or current.lockEndsAt ~= endsAt then
+		return -- superseded by a newer lock / admin clear
+	end
+	applyDoorState(player, false)
+	d.Analytics.custom(player, AnalyticsEvents.Custom.LockExpired, 1, nil)
+	Remotes.Toast:FireClient(player, {
+		text = "Your base is OPEN. Defend it!",
+		kind = "danger",
+		seconds = 3,
+		sound = "lock_alarm",
+	})
+	Mark.ok("lockexpired")
+	IncomeService.pushState(player)
+end
+
 local function setLock(player: Player, seconds: number, cooldown: number?)
 	local d = requireDeps()
 	local rt = GameState.runtime(player)
@@ -133,6 +171,7 @@ local function setLock(player: Player, seconds: number, cooldown: number?)
 		IncomeService.pushState(player)
 		return
 	end
+	-- Both ends come from the same synced clock as every check that reads them.
 	local countdown = Appointment.countdown(seconds)
 	rt.lockEndsAt = countdown.endsAt
 	rt.cooldownEndsAt = countdown.endsAt + (cooldown or GameConfig.lock.cooldownSeconds)
@@ -140,27 +179,7 @@ local function setLock(player: Player, seconds: number, cooldown: number?)
 	d.Analytics.custom(player, AnalyticsEvents.Custom.LockActivated, seconds, nil)
 	Mark.ok("lock", `{Format.clock(countdown.remaining())} remaining`)
 	IncomeService.pushState(player)
-	expiryThreads[player] = task.delay(seconds, function()
-		expiryThreads[player] = nil
-		if player.Parent == nil then
-			return
-		end
-		local current = GameState.runtime(player)
-		if current == nil then
-			return
-		end
-		current.lockEndsAt = 0
-		applyDoorState(player, false)
-		d.Analytics.custom(player, AnalyticsEvents.Custom.LockExpired, 1, nil)
-		Remotes.Toast:FireClient(player, {
-			text = "Your base is OPEN. Defend it!",
-			kind = "danger",
-			seconds = 3,
-			sound = "lock_alarm",
-		})
-		Mark.ok("lockexpired")
-		IncomeService.pushState(player)
-	end)
+	expiryThreads[player] = task.defer(expiryLoop, player, countdown.endsAt)
 end
 
 local function requestLock(player: Player)
@@ -169,8 +188,10 @@ local function requestLock(player: Player)
 	if rt == nil or rt.plotIndex == 0 or not d.DataService.isLoaded(player) then
 		return
 	end
+	-- Single clock: "locked" and "cooling down" both compare the synced clock to the stored
+	-- end times; the expiry thread's existence is never consulted.
 	local now = Appointment.syncedNow()
-	if rt.lockEndsAt > now then
+	if LockService.isLocked(player) then
 		return
 	end
 	if rt.cooldownEndsAt > now then

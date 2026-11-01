@@ -13,6 +13,12 @@
 -- Every write to profile data should go through `DataService.update(player, fn)`; reads can
 -- use `DataService.get(player).Data` directly. Never store Instances, mixed tables or arrays
 -- with holes in profile data (ProfileStore errors on save).
+--
+-- Sessions are keyed by UserId (review P2-5): a leave + rejoin to the same server waits for the
+-- old session to end instead of starting a second one, and every lookup compares the Player
+-- instance, so the old instance's release can never kick the new one.
+-- `DataService.beforeRelease(fn)` hooks run inside release, before EndSession (errors isolated),
+-- so services can flush runtime state (carried items, LastSeen) into the profile that saves.
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -23,6 +29,8 @@ local Log = require(Shared.Log)
 local Signal = require(Shared.Signal)
 local Types = require(Shared.Types)
 local Net = require(Shared.Net)
+local Mutex = require(Shared.Mutex)
+local Receipts = require(Shared.Receipts)
 
 -- ProfileStore is nonstrict and its `Profile<T>` uses a `T & JSONAcceptable` intersection that
 -- does not unify with our indexer-typed ProfileData, so the boundary is cast once here and the
@@ -32,12 +40,18 @@ local ProfileStore: ProfileStoreModule = require(script.Parent.vendor.ProfileSto
 local DataService = {}
 
 local TAG = "Data"
-local MAX_RECEIPTS = 500
+local MAX_RECEIPTS = Receipts.MAX
 local KICK_MESSAGE = "Data failed to load — please rejoin"
 local DEFAULT_LOAD_TIMEOUT = 30
+-- Same-server rejoin: how long a new Player instance waits for the old session to end, and how
+-- often StartSessionAsync is retried while ProfileStore still reports the key as active here.
+local REJOIN_WAIT_SECONDS = 30
+local SESSION_RETRY_TICKS = 20
+local SESSION_RETRY_STEP = 0.5
 
 export type ProfileData = Types.PlayerProfileData
 export type Migration = Types.Migration
+export type ReceiptStatus = Receipts.Status
 
 type StoreSignal<T...> = {
 	Connect: (self: any, listener: (T...) -> ()) -> { Disconnect: (self: any) -> () },
@@ -95,15 +109,21 @@ export type InitOptions = {
 	kickOnFail: boolean?, -- default true outside Studio
 }
 
+-- One live session: the Player instance it belongs to, its profile and its update lock.
+type Entry = {
+	player: Player,
+	profile: Profile,
+	lock: Mutex.Mutex,
+	releasing: boolean,
+}
+
 type State = {
 	store: Store?,
 	template: ProfileData?,
 	migrations: { Migration },
 	latestVersion: number,
-	profiles: { [Player]: Profile },
-	loading: { [Player]: boolean },
-	releasing: { [Player]: boolean },
-	locks: { [Player]: { waiting: number, held: boolean, queue: { thread } } },
+	sessions: { [number]: Entry }, -- UserId -> live session
+	loading: { [number]: Player }, -- UserId -> Player instance whose load is in flight
 	kickOnFail: boolean,
 	started: boolean,
 }
@@ -113,16 +133,15 @@ local state: State = {
 	template = nil,
 	migrations = {},
 	latestVersion = 0,
-	profiles = {},
+	sessions = {},
 	loading = {},
-	releasing = {},
-	locks = {},
 	kickOnFail = not RunService:IsStudio(),
 	started = false,
 }
 
 local loadedSignal = Signal.new() :: Signal.Signal<Player, Profile>
 local releasedSignal = Signal.new() :: Signal.Signal<Player, Profile>
+local beforeReleaseHooks: { (player: Player, profile: Profile) -> () } = {}
 
 local function deepCopy(value: any): any
 	if typeof(value) ~= "table" then
@@ -135,8 +154,23 @@ local function deepCopy(value: any): any
 	return out
 end
 
+-- Not inlined: a `player.Parent == nil` early return would refine `Parent` for the rest of the
+-- function (including closures), which the type checker then rejects.
+local function hasLeft(player: Player): boolean
+	return player.Parent == nil
+end
+
 local function profileKey(player: Player): string
 	return `p_{player.UserId}`
+end
+
+-- The live session for exactly this Player instance (nil for a stale instance of a rejoiner).
+local function entryFor(player: Player): Entry?
+	local entry = state.sessions[player.UserId]
+	if entry ~= nil and entry.player == player then
+		return entry
+	end
+	return nil
 end
 
 -- Builds the canonical template: the game's template plus the reserved core keys. Reserved
@@ -178,26 +212,6 @@ local function runMigrations(player: Player, data: ProfileData)
 	end
 end
 
-local function pruneReceipts(receipts: { [string]: number })
-	local count = 0
-	for _ in receipts do
-		count += 1
-	end
-	if count <= MAX_RECEIPTS then
-		return
-	end
-	local entries = {}
-	for id, stamp in receipts do
-		table.insert(entries, { id = id, at = stamp })
-	end
-	table.sort(entries, function(a: { id: string, at: number }, b: { id: string, at: number })
-		return a.at < b.at
-	end)
-	for index = 1, count - MAX_RECEIPTS do
-		receipts[entries[index].id] = nil
-	end
-end
-
 local function kickForLoadFailure(player: Player, why: string)
 	Log.error(TAG, "load failed", { userId = player.UserId, why = why, kick = state.kickOnFail })
 	if state.kickOnFail then
@@ -208,16 +222,18 @@ local function kickForLoadFailure(player: Player, why: string)
 end
 
 local function onProfileReleased(player: Player, profile: Profile)
-	if state.profiles[player] ~= profile then
+	local entry = state.sessions[player.UserId]
+	if entry == nil or entry.player ~= player or entry.profile ~= profile then
 		return
 	end
-	state.profiles[player] = nil
-	state.locks[player] = nil
-	local intentional = state.releasing[player] == true
-	state.releasing[player] = nil
+	state.sessions[player.UserId] = nil
+	-- Wake every queued update so none stays suspended forever (they return false).
+	entry.lock:close()
+	local intentional = entry.releasing
 	releasedSignal:Fire(player, profile)
 	-- ProfileStore also fires OnSessionEnd when another server steals the session or a save
-	-- discovers the lock is gone; the player must not keep playing on stale data.
+	-- discovers the lock is gone; the player must not keep playing on stale data. Only THIS
+	-- Player instance is ever kicked (a same-server rejoiner is a different instance).
 	if not intentional and player.Parent ~= nil then
 		Log.warn(TAG, "session ended externally; kicking", { userId = player.UserId })
 		pcall(function()
@@ -226,25 +242,74 @@ local function onProfileReleased(player: Player, profile: Profile)
 	end
 end
 
+local releasePlayer: (player: Player) -> ()
+
+-- StartSessionAsync with retries while ProfileStore still holds the key in this server (the
+-- previous instance's EndSession is in flight). Returns nil when cancelled or out of retries.
+local function startSession(store: Store, player: Player): (Profile?, string?)
+	local lastErr: string? = nil
+	for _ = 1, SESSION_RETRY_TICKS do
+		if hasLeft(player) then
+			return nil, "left"
+		end
+		local ok, result: any = pcall(function()
+			return store:StartSessionAsync(profileKey(player), {
+				Cancel = function()
+					return hasLeft(player)
+				end,
+			})
+		end)
+		if ok then
+			return result, nil
+		end
+		local errText = tostring(result)
+		lastErr = errText
+		if not string.find(errText, "already loaded", 1, true) then
+			return nil, errText
+		end
+		task.wait(SESSION_RETRY_STEP)
+	end
+	return nil, lastErr
+end
+
 local function loadPlayer(player: Player)
 	local store = state.store
 	if not store then
 		kickForLoadFailure(player, "DataService.Init not called")
 		return
 	end
-	if state.profiles[player] or state.loading[player] then
-		return
+	local userId = player.UserId
+	-- Same-server rejoin: wait until the previous instance's load/session is gone.
+	local deadline = os.clock() + REJOIN_WAIT_SECONDS
+	while true do
+		local loadingFor = state.loading[userId]
+		local existing = state.sessions[userId]
+		if loadingFor == player or (existing ~= nil and existing.player == player) then
+			return -- already loading / loaded for this instance
+		end
+		if not loadingFor and not existing then
+			break
+		end
+		if existing ~= nil and hasLeft(existing.player) and not existing.releasing then
+			releasePlayer(existing.player)
+		end
+		if hasLeft(player) then
+			return
+		end
+		if os.clock() > deadline then
+			kickForLoadFailure(player, "previous session on this server did not end")
+			return
+		end
+		task.wait(0.1)
 	end
-	state.loading[player] = true
+	state.loading[userId] = player
 
-	local profile = store:StartSessionAsync(profileKey(player), {
-		Cancel = function()
-			return player.Parent == nil
-		end,
-	})
+	local profile, err = startSession(store, player)
 
-	state.loading[player] = nil
-	if player.Parent == nil then
+	if state.loading[userId] == player then
+		state.loading[userId] = nil
+	end
+	if hasLeft(player) then
 		if profile then
 			profile:EndSession()
 		end
@@ -253,12 +318,12 @@ local function loadPlayer(player: Player)
 	if not profile then
 		kickForLoadFailure(
 			player,
-			"StartSessionAsync returned nil (session conflict or DataStore down)"
+			`StartSessionAsync returned nil (session conflict or DataStore down): {tostring(err)}`
 		)
 		return
 	end
 
-	profile:AddUserId(player.UserId)
+	profile:AddUserId(userId)
 	profile:Reconcile()
 
 	local data = profile.Data
@@ -269,16 +334,20 @@ local function loadPlayer(player: Player)
 	data.Meta.lastSeen = now
 	data.Meta.loads += 1
 	runMigrations(player, data)
-	pruneReceipts(data.Receipts)
+	Receipts.prune(data.Receipts, MAX_RECEIPTS)
 
+	local entry: Entry = {
+		player = player,
+		profile = profile,
+		lock = Mutex.new(),
+		releasing = false,
+	}
+	state.sessions[userId] = entry
 	profile.OnSessionEnd:Connect(function()
 		onProfileReleased(player, profile)
 	end)
-
-	state.profiles[player] = profile
-	state.locks[player] = { waiting = 0, held = false, queue = {} }
 	Log.info(TAG, "loaded", {
-		userId = player.UserId,
+		userId = userId,
 		version = data.Meta.version,
 		loads = data.Meta.loads,
 		mock = ProfileStore.DataStoreState ~= "Access",
@@ -286,15 +355,27 @@ local function loadPlayer(player: Player)
 	loadedSignal:Fire(player, profile)
 end
 
-local function releasePlayer(player: Player)
+releasePlayer = function(player: Player)
 	Net.forgetPlayer(player)
-	local profile = state.profiles[player]
-	if not profile then
+	local entry = entryFor(player)
+	if not entry or entry.releasing then
 		return
 	end
-	profile.Data.Meta.lastSeen = os.time()
-	state.releasing[player] = true
-	profile:EndSession()
+	entry.releasing = true
+	-- Flush hooks run while the profile is still active; each is isolated so one failing
+	-- service cannot block the save. Hooks may call DataService.update (it still works here).
+	for _, hook in beforeReleaseHooks do
+		local ok, err: any = xpcall(hook, debug.traceback, player, entry.profile)
+		if not ok then
+			Log.error(
+				TAG,
+				"beforeRelease hook failed",
+				{ userId = player.UserId, err = tostring(err) }
+			)
+		end
+	end
+	entry.profile.Data.Meta.lastSeen = os.time()
+	entry.profile:EndSession()
 end
 
 -- `Init` wires the store; no yields. `migrations` run in ascending version order on every load
@@ -373,23 +454,29 @@ function DataService.Start()
 		task.spawn(loadPlayer, player)
 	end
 	-- ProfileStore registers its own BindToClose that flushes every active profile; this one
-	-- fires our released signals first so services can do their last writes.
+	-- runs beforeRelease hooks and fires our released signals first so services can do their
+	-- last writes.
 	game:BindToClose(function()
-		for player in state.profiles do
+		local players = {}
+		for _, entry in state.sessions do
+			table.insert(players, entry.player)
+		end
+		for _, player in players do
 			releasePlayer(player)
 		end
 	end)
 end
 
--- The ProfileStore profile, or nil while loading / after release.
+-- The ProfileStore profile, or nil while loading / after release / for a stale instance.
 function DataService.get(player: Player): Profile?
-	return state.profiles[player]
+	local entry = entryFor(player)
+	return if entry then entry.profile else nil
 end
 
 -- Yields until the profile is loaded, up to `timeout` seconds (default 30). Returns nil on
 -- timeout or if the player left.
 function DataService.getAsync(player: Player, timeout: number?): Profile?
-	local profile = state.profiles[player]
+	local profile = DataService.get(player)
 	if profile then
 		return profile
 	end
@@ -398,7 +485,7 @@ function DataService.getAsync(player: Player, timeout: number?): Profile?
 		if player.Parent == nil then
 			return nil
 		end
-		profile = state.profiles[player]
+		profile = DataService.get(player)
 		if profile then
 			return profile
 		end
@@ -408,51 +495,29 @@ function DataService.getAsync(player: Player, timeout: number?): Profile?
 end
 
 function DataService.isLoaded(player: Player): boolean
-	return state.profiles[player] ~= nil
-end
-
-local function acquire(player: Player): boolean
-	local lock = state.locks[player]
-	if not lock then
-		return false
-	end
-	if lock.held then
-		table.insert(lock.queue, coroutine.running())
-		coroutine.yield()
-		-- Woken by release; re-check the profile still exists (player may have left).
-		if state.locks[player] ~= lock then
-			return false
-		end
-	end
-	lock.held = true
-	return true
-end
-
-local function release(player: Player)
-	local lock = state.locks[player]
-	if not lock then
-		return
-	end
-	lock.held = false
-	local next = table.remove(lock.queue, 1)
-	if next then
-		task.spawn(next)
-	end
+	return entryFor(player) ~= nil
 end
 
 -- Runs `fn(data)` under the player's mutex so two yielding services cannot interleave writes.
--- `fn` may yield. Returns true when it ran and succeeded. Errors inside `fn` are logged and
--- the lock is released.
+-- `fn` may yield, but must NOT call DataService.update for the same player (not re-entrant).
+-- Returns true when it ran and succeeded. Errors inside `fn` are logged and the lock is
+-- released. Returns false without running `fn` when the profile is gone (or goes while
+-- waiting for the lock).
 function DataService.update(player: Player, fn: (data: ProfileData) -> ()): boolean
-	local profile = state.profiles[player]
-	if not profile then
+	local entry = entryFor(player)
+	if not entry then
 		return false
 	end
-	if not acquire(player) then
+	local lock = entry.lock
+	if not lock:acquire() then
 		return false
 	end
-	local ok, err: any = xpcall(fn, debug.traceback, profile.Data)
-	release(player)
+	if entryFor(player) ~= entry then
+		lock:release()
+		return false
+	end
+	local ok, err: any = xpcall(fn, debug.traceback, entry.profile.Data)
+	lock:release()
 	if not ok then
 		Log.error(TAG, "update failed", { userId = player.UserId, err = tostring(err) })
 		return false
@@ -462,7 +527,7 @@ end
 
 -- Forces an immediate save (after a purchase, a code, a rebirth). Fire-and-forget.
 function DataService.save(player: Player)
-	local profile = state.profiles[player]
+	local profile = DataService.get(player)
 	if profile and profile:IsActive() then
 		profile:Save()
 	end
@@ -470,8 +535,8 @@ end
 
 function DataService.onLoaded(fn: (player: Player, profile: Profile) -> ()): Signal.Connection
 	-- Replay for already-loaded players so late subscribers (Start order) do not miss anyone.
-	for player, profile in state.profiles do
-		task.spawn(fn, player, profile)
+	for _, entry in state.sessions do
+		task.spawn(fn, entry.player, entry.profile)
 	end
 	return loadedSignal:Connect(fn)
 end
@@ -480,12 +545,37 @@ function DataService.onReleased(fn: (player: Player, profile: Profile) -> ()): S
 	return releasedSignal:Connect(fn)
 end
 
--- Receipt dedup for ProcessReceipt. Returns true when the purchaseId was already recorded
--- (grant nothing, return PurchaseGranted). Otherwise records it and returns false; the caller
--- must then grant and persist before returning PurchaseGranted. Oldest entries are pruned at
--- 500 so the profile cannot grow without bound.
+-- Registers a flush hook that runs inside release, BEFORE EndSession saves the profile: the
+-- last chance to write runtime state (carried items, LastSeen). Hooks run in registration
+-- order; an error in one is logged and does not stop the others or the save. Returns an
+-- unregister function.
+function DataService.beforeRelease(fn: (player: Player, profile: Profile) -> ()): () -> ()
+	table.insert(beforeReleaseHooks, fn)
+	return function()
+		local index = table.find(beforeReleaseHooks, fn)
+		if index then
+			table.remove(beforeReleaseHooks, index)
+		end
+	end
+end
+
+-- Receipt ledger (contract: Receipts.luau and docs/BACKLOG.md "Receipt contract 2026-11").
+-- Monetization writes `{ at, granted }` inside the same update that applies the effect; these
+-- accessors read it.
+
+-- "none" | "pending" | "granted" for the in-memory profile (nil profile -> "none").
+function DataService.receiptStatus(player: Player, purchaseId: string): ReceiptStatus
+	local profile = DataService.get(player)
+	if not profile then
+		return "none"
+	end
+	return Receipts.status(profile.Data.Receipts, tostring(purchaseId))
+end
+
+-- Compatibility: records `purchaseId` as pending when absent. Returns true when it was already
+-- recorded (any status). New code writes the ledger inside its grant update instead.
 function DataService.recordReceipt(player: Player, purchaseId: string): boolean
-	local profile = state.profiles[player]
+	local profile = DataService.get(player)
 	if not profile then
 		return false
 	end
@@ -494,36 +584,41 @@ function DataService.recordReceipt(player: Player, purchaseId: string): boolean
 	if receipts[id] ~= nil then
 		return true
 	end
-	receipts[id] = os.time()
-	pruneReceipts(receipts)
+	Receipts.mark(receipts, id, false, os.time())
 	return false
 end
 
--- Undo a receipt record when the grant failed, so Roblox's retry can grant it.
+-- Drops a PENDING record after a grant definitively failed (policy block, no handler, hook
+-- returned false). Never removes a granted record: forgetting a granted receipt is how a
+-- retry double-grants.
 function DataService.forgetReceipt(player: Player, purchaseId: string)
-	local profile = state.profiles[player]
-	if profile then
-		profile.Data.Receipts[tostring(purchaseId)] = nil
+	local profile = DataService.get(player)
+	if not profile then
+		return
+	end
+	local id = tostring(purchaseId)
+	if Receipts.status(profile.Data.Receipts, id) == "pending" then
+		profile.Data.Receipts[id] = nil
 	end
 end
 
--- True once the receipt has reached the DataStore (ProfileStore.LastSavedData). Monetization
--- waits on this before returning PurchaseGranted.
+-- True once the receipt reached the DataStore WITH granted = true (ProfileStore.LastSavedData).
+-- Monetization waits on this before returning PurchaseGranted.
 function DataService.isReceiptPersisted(player: Player, purchaseId: string): boolean
-	local profile = state.profiles[player]
+	local profile = DataService.get(player)
 	if not profile then
 		return false
 	end
 	local saved: any = profile.LastSavedData
 	return typeof(saved) == "table"
 		and typeof(saved.Receipts) == "table"
-		and saved.Receipts[tostring(purchaseId)] ~= nil
+		and Receipts.isGranted(saved.Receipts, tostring(purchaseId))
 end
 
 -- Kicks a player whose profile never loaded (e.g. a service needed data and found none after
 -- the timeout). Safe to call for loaded players (no-op).
 function DataService.kickIfUnloaded(player: Player)
-	if state.profiles[player] then
+	if DataService.get(player) then
 		return
 	end
 	Log.warn(TAG, "kickIfUnloaded", { userId = player.UserId })
@@ -535,7 +630,7 @@ end
 -- Snapshot for Admin `!health` and BuildHealth.
 function DataService.report(): { [string]: any }
 	local loaded = 0
-	for _ in state.profiles do
+	for _ in state.sessions do
 		loaded += 1
 	end
 	return {

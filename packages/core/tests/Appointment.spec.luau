@@ -188,4 +188,22 @@ return Harness.suite({
 			Appointment.reset()
 		end,
 	},
+	{
+		name = "nextWeeklyUtc finds the next Saturday 19:00 UTC",
+		fn = function()
+			-- 2026-11-01 00:00:00 UTC is a Sunday (1793491200).
+			local sunday = 1793491200
+			local sat = Appointment.nextWeeklyUtc(sunday, 6, 19)
+			Harness.eq(sat, sunday + 6 * 86400 + 19 * 3600)
+			-- exactly at the window start -> next week
+			Harness.eq(Appointment.nextWeeklyUtc(sat, 6, 19), sat + 7 * 86400)
+			-- one second before -> same window
+			Harness.eq(Appointment.nextWeeklyUtc(sat - 1, 6, 19), sat)
+			-- same weekday, later hour already passed today
+			Harness.eq(Appointment.nextWeeklyUtc(sat + 3600, 6, 19), sat + 7 * 86400)
+			-- Thursday epoch sanity: next Thursday 00:00 after epoch is +7 days
+			Harness.eq(Appointment.nextWeeklyUtc(0, 4, 0), 7 * 86400)
+			Harness.eq(Appointment.nextWeeklyUtc(0, 6, 0, 30), 2 * 86400 + 1800)
+		end,
+	},
 })

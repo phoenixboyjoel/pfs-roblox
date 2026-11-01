@@ -14,6 +14,9 @@
 local DataStoreService = game:GetService("DataStoreService")
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Economy = require(ReplicatedStorage.PFS.Shared.Economy)
 
 local Leaderboards = {}
 
@@ -66,6 +69,7 @@ export type Deps = {
 	},
 	Net: {
 		defineEvent: (name: string, schema: { any }, opts: any?) -> any,
+		onClientReady: ((fn: (player: Player) -> ()) -> any)?,
 	}?,
 	Config: any?,
 	AntiExploit: any?,
@@ -221,7 +225,7 @@ local function flushPending(board: Board, now: number, force: boolean?)
 		end
 		board.pending[userId] = nil
 		board.lastWrite[userId] = now
-		local stored = math.floor(value * board.scale + 0.5)
+		local stored = Leaderboards.storedValue(value, board.scale)
 		task.spawn(function()
 			local okWrite, err = pcall(function()
 				store:UpdateAsync(tostring(userId), function(old: any): (any, { number }?)
@@ -323,6 +327,11 @@ function Leaderboards.define(name: string, options: Options): Board
 	end
 	boards[name] = board
 	return board
+end
+
+-- OrderedDataStore values must be integers ≤ 2^53 - 1 (review P2-4): Economy.orderedValue.
+function Leaderboards.storedValue(value: number, scale: number?): number
+	return Economy.orderedValue(value, scale)
 end
 
 -- Current cached top list (never yields). Empty until the first refresh.
@@ -454,9 +463,17 @@ function Leaderboards.Start()
 	end
 	started = true
 	local d = requireDeps()
-	Players.PlayerAdded:Connect(function(player: Player)
-		task.delay(3, Leaderboards.sendTo, player)
-	end)
+	-- One-shot join push once the client's listeners exist (review P1-9); a delayed send is
+	-- only the fallback when Net has no readiness signal.
+	local net = d.Net
+	if net ~= nil and net.onClientReady ~= nil then
+		local onReady = net.onClientReady :: (fn: (player: Player) -> ()) -> any
+		onReady(Leaderboards.sendTo)
+	else
+		Players.PlayerAdded:Connect(function(player: Player)
+			task.delay(3, Leaderboards.sendTo, player)
+		end)
+	end
 	Players.PlayerRemoving:Connect(function(player: Player)
 		for _, board in boards do
 			if not board.global then

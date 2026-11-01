@@ -101,6 +101,28 @@ end
 --------------------------------------------------------------------------------
 
 -- Server-synchronized Unix time. Tests and previews can inject a clock with `setClock`.
+-- Unix time of the next weekly window start strictly after `now`: weekday `weekdayUtc`
+-- (0 = Sunday … 6 = Saturday) at `hourUtc`:`minuteUtc` UTC. Pure; no time-zone or DST logic
+-- (callers state their window in UTC and document the DST shift).
+function Appointment.nextWeeklyUtc(
+	now: number,
+	weekdayUtc: number,
+	hourUtc: number,
+	minuteUtc: number?
+): number
+	local DAY = 86400
+	-- 1970-01-01 was a Thursday (weekday 4).
+	local daysSinceEpoch = now // DAY
+	local todayWeekday = (daysSinceEpoch + 4) % 7
+	local deltaDays = (weekdayUtc - todayWeekday) % 7
+	local offset = hourUtc * 3600 + (minuteUtc or 0) * 60
+	local candidate = (daysSinceEpoch + deltaDays) * DAY + offset
+	if candidate <= now then
+		candidate += 7 * DAY
+	end
+	return candidate
+end
+
 function Appointment.syncedNow(): number
 	if clockOverride ~= nil then
 		return clockOverride()

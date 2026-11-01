@@ -45,6 +45,8 @@ type BeltSlot = {
 	model: Model?,
 	price: number,
 	spawnedAt: number,
+	-- Set synchronously when a buy starts paying; blocks a second buy of the same item.
+	claimedBy: Player?,
 }
 
 local TAG = "Spawn"
@@ -167,6 +169,7 @@ local function clearSlot(slot: BeltSlot)
 	end
 	slot.model = nil
 	slot.item = nil
+	slot.claimedBy = nil
 	slot.price = 0
 	slot.prompt.Enabled = false
 	slot.prompt.ObjectText = ""
@@ -237,8 +240,11 @@ local function freeSlot(): BeltSlot?
 			return slot
 		end
 	end
-	-- Belt full: recycle the oldest so the belt keeps moving.
+	-- Belt full: recycle the oldest so the belt keeps moving (never one mid-purchase).
 	for _, slot in belt do
+		if slot.claimedBy ~= nil then
+			continue
+		end
 		if oldest == nil or slot.spawnedAt < (oldest :: BeltSlot).spawnedAt then
 			oldest = slot
 		end
@@ -256,7 +262,9 @@ end
 
 function SpawnService.restockNow()
 	for _, slot in belt do
-		clearSlot(slot)
+		if slot.claimedBy == nil then
+			clearSlot(slot)
+		end
 	end
 	local count = math.min(#belt, math.max(1, GameConfig.spawn.initialItems))
 	SpawnService.spawnOne(GameConfig.spawn.restockMinRarity)
@@ -279,18 +287,16 @@ end
 local function buy(player: Player, index: number)
 	local d = requireDeps()
 	local slot = belt[index]
-	if slot == nil or slot.item == nil then
+	if slot == nil or slot.item == nil or slot.claimedBy ~= nil then
 		return
 	end
 	if not d.DataService.isLoaded(player) then
 		return
 	end
-	local character = player.Character
-	local root = if character then character:FindFirstChild("HumanoidRootPart") else nil
-	if root == nil or not root:IsA("BasePart") then
-		return
-	end
-	if (root.Position - slot.pad.Position).Magnitude > GameConfig.theft.pickupDistance + 6 then
+	-- Server-tracked position history, not the client's position at this instant (P1-3).
+	if
+		not d.AntiExploit.wasNear(player, slot.pad.Position, GameConfig.theft.pickupDistance + 6)
+	then
 		d.AntiExploit.flag(player, "buy:distance", 5)
 		return
 	end
@@ -299,8 +305,26 @@ local function buy(player: Player, index: number)
 	if def == nil then
 		return
 	end
+	if IncomeService.isFull(player) then
+		Remotes.Toast:FireClient(player, {
+			text = "Base and pocket are full! Place or rebirth first.",
+			kind = "warning",
+			seconds = 3,
+			sound = "error",
+		})
+		return
+	end
 	local price = math.floor(slot.price * (1 - d.GroupPerk.discount(player)))
-	if not IncomeService.spend(player, price, AnalyticsEvents.Sku.ItemBuy) then
+	-- Claim synchronously BEFORE the yield in spend so a second Buy for this pad (same client,
+	-- same frame, or another player) sees it taken (review P1-12). Restored on failure.
+	slot.claimedBy = player
+	slot.prompt.Enabled = false
+	local paid = IncomeService.spend(player, price, AnalyticsEvents.Sku.ItemBuy)
+	if not paid then
+		if slot.claimedBy == player and slot.item == item then
+			slot.claimedBy = nil
+			slot.prompt.Enabled = true
+		end
 		Remotes.Toast:FireClient(player, {
 			text = `Need {Format.abbrev(price)} {GameConfig.theme.currencyName}`,
 			kind = "danger",
@@ -309,20 +333,13 @@ local function buy(player: Player, index: number)
 		})
 		return
 	end
-	-- Item leaves the belt before placement so two buyers cannot race it.
-	clearSlot(slot)
+	if slot.item == item then
+		clearSlot(slot)
+	end
 	d.DataService.update(player, function(raw)
 		(raw :: GameState.Profile).Stats.purchases += 1
 	end)
-	local placed = IncomeService.placeItem(player, item, 0)
-	if placed == nil then
-		IncomeService.pocketAdd(player, item)
-		Remotes.Toast:FireClient(player, {
-			text = `{def.name} is in your pocket. Rebirth for more slots!`,
-			kind = "info",
-			seconds = 4,
-		})
-	end
+	IncomeService.giveItem(player, item, 0)
 	local rt = GameState.runtime(player)
 	if rt and not rt.firedFunnel.purchase then
 		rt.firedFunnel.purchase = true
@@ -355,23 +372,42 @@ function SpawnService.give(player: Player, key: string, mutation: string?): bool
 		mut = Mutations.NONE
 	end
 	local item = GameState.newOwnedItem(key, mut)
-	if IncomeService.placeItem(player, item, 0) == nil then
-		IncomeService.pocketAdd(player, item)
-	end
-	IncomeService.pushState(player)
-	return true
+	return IncomeService.giveItem(player, item, 0) ~= nil
 end
 
--- Lucky roll product: a personal roll with the pass luck + guaranteed floor.
-function SpawnService.luckyRoll(player: Player, minRarity: string): GameState.OwnedItem
+-- In-update variant of `give` for code rewards (see IncomeService.placeInData).
+function SpawnService.giveInData(
+	data: GameState.Profile,
+	player: Player,
+	key: string,
+	mutation: string?
+): (GameState.OwnedItem?, IncomeService.Placement?, number)
+	if GameState.itemDef(key) == nil then
+		return nil, nil, 0
+	end
+	local mut = mutation or Mutations.NONE
+	if not Mutations.isKnown(mut) then
+		mut = Mutations.NONE
+	end
+	local item = GameState.newOwnedItem(key, mut)
+	local placement, value = IncomeService.placeInData(data, player, item, 0)
+	return item, placement :: IncomeService.Placement, value
+end
+
+-- Lucky roll product: a personal roll with the pass luck + guaranteed floor, applied to `data`
+-- inside the receipt's update (never yields). Paid grants ignore pocketMax (never refunded).
+-- Returns the item and where it went; call IncomeService.afterPlaced after the commit.
+function SpawnService.luckyRollInData(
+	data: GameState.Profile,
+	player: Player,
+	minRarity: string
+): (GameState.OwnedItem, IncomeService.Placement, number)
 	local d = requireDeps()
 	local grant = Products.combineGrants(GameConfig.products, d.Monetization.ownedKeys(player))
 	local item = SpawnService.rollItem((grant.luckMult or 1) * d.GroupPerk.luck(player), minRarity)
-	if IncomeService.placeItem(player, item, 0) == nil then
-		IncomeService.pocketAdd(player, item)
-	end
-	IncomeService.pushState(player)
-	return item
+	local placement, value =
+		IncomeService.placeInData(data, player, item, 0, { allowOverflow = true })
+	return item, placement :: IncomeService.Placement, value
 end
 
 function SpawnService.restockEndsAt(): number
@@ -405,12 +441,12 @@ function SpawnService.Start()
 		buy(player, index)
 	end)
 	Remotes.Place:OnServerEvent(function(player: Player, pocketIndex: number, slot: number)
-		local item = IncomeService.pocketTake(player, pocketIndex)
-		if item == nil then
-			return
-		end
-		if IncomeService.placeItem(player, item, slot) == nil then
-			IncomeService.pocketAdd(player, item)
+		-- Pocket -> slot in ONE update: a full base leaves the item in the pocket untouched.
+		if IncomeService.placeFromPocket(player, pocketIndex, slot) == nil then
+			Remotes.Toast:FireClient(
+				player,
+				{ text = "No free slot! Rebirth for more.", kind = "warning", seconds = 2 }
+			)
 		end
 		IncomeService.pushState(player)
 	end)

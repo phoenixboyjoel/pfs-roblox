@@ -191,6 +191,19 @@ function Economy.rebirthCost(n: number): number
 	return Economy.clampCurrency(config.rebirthBaseCost * config.rebirthGrowth ^ rebirths)
 end
 
+-- Largest integer a double represents exactly; OrderedDataStore writes are clamped to it.
+Economy.MAX_ORDERED = 2 ^ 53 - 1
+
+-- Value for an OrderedDataStore write: scale, floor, clamp to [0, 2^53 - 1]. NaN -> 0,
+-- +inf / anything past the cap -> MAX_ORDERED (review P2-4: 1e30 cash failed UpdateAsync forever).
+function Economy.orderedValue(value: number, scale: number?): number
+	local v = value * (scale or 1)
+	if v ~= v then
+		return 0
+	end
+	return math.clamp(math.floor(v), 0, Economy.MAX_ORDERED)
+end
+
 function Economy.canAfford(balance: number, cost: number): boolean
 	if not isFiniteNumber(balance) or not isFiniteNumber(cost) then
 		return false

@@ -4,6 +4,7 @@
 -- service connections here; it is data + pure helpers so services stay testable in isolation.
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local StarterPlayer = game:GetService("StarterPlayer")
 
 local Shared = ReplicatedStorage.PFS.Shared
 local Economy = require(Shared.Economy)
@@ -46,7 +47,10 @@ export type Profile = {
 	},
 	Flags: { [string]: boolean },
 	LastSeen: number,
-	LastIncome: number,
+	LastIncome: number, -- live income/sec incl. event multipliers (HUD/analytics only)
+	-- Income/sec from Slots × rebirth × passes only (no LiveOps/admin multipliers); offline
+	-- accrual is paid from this (review P1-2).
+	LastBaseIncome: number,
 	-- Theft bookkeeping: victim side.
 	TheftLog: { number }, -- os.time() of each time this player was robbed (pruned to 24 h)
 	LastStoleAt: number, -- when this player last stole (underdog forfeit window)
@@ -64,6 +68,7 @@ GameState.PROFILE_TEMPLATE = {
 	Flags = {},
 	LastSeen = 0,
 	LastIncome = 0,
+	LastBaseIncome = 0,
 	TheftLog = {},
 	LastStoleAt = 0,
 	TempMult = 0,
@@ -181,6 +186,52 @@ function GameState.itemIncome(item: OwnedItem, rebirthMult: number, passMult: nu
 		rebirthMult,
 		passMult
 	)
+end
+
+-- Walk speed ---------------------------------------------------------------------------------
+-- One owner for Humanoid.WalkSpeed so the carry slowdown and the Speed Coil never overwrite each
+-- other (review P1-10). The un-slowed speed lives in the server-set `BaseWalkSpeed` Humanoid
+-- attribute (client attribute writes do not replicate); the effective speed is derived from it
+-- and the runtime carry state on every call. TheftService re-asserts it at 10 Hz while carrying
+-- because WalkSpeed itself is client-writable.
+
+function GameState.humanoidOf(player: Player): Humanoid?
+	local character = player.Character
+	return if character then character:FindFirstChildOfClass("Humanoid") else nil
+end
+
+function GameState.baseWalkSpeed(player: Player): number
+	local humanoid = GameState.humanoidOf(player)
+	local attr = if humanoid then humanoid:GetAttribute("BaseWalkSpeed") else nil
+	return if typeof(attr) == "number" and attr > 0 then attr else StarterPlayer.CharacterWalkSpeed
+end
+
+function GameState.setBaseWalkSpeed(player: Player, speed: number)
+	local humanoid = GameState.humanoidOf(player)
+	if humanoid then
+		humanoid:SetAttribute("BaseWalkSpeed", speed)
+	end
+	GameState.applyWalkSpeed(player)
+end
+
+-- The speed the server intends right now (carrying = base × carrySpeedMult).
+function GameState.effectiveWalkSpeed(player: Player): number
+	local base = GameState.baseWalkSpeed(player)
+	local rt = runtimes[player]
+	if rt ~= nil and rt.carrying ~= nil then
+		return base * GameConfig.theft.carrySpeedMult
+	end
+	return base
+end
+
+-- Writes the intended WalkSpeed if it differs (cheap enough for 10 Hz). Returns it.
+function GameState.applyWalkSpeed(player: Player): number
+	local target = GameState.effectiveWalkSpeed(player)
+	local humanoid = GameState.humanoidOf(player)
+	if humanoid and humanoid.WalkSpeed ~= target then
+		humanoid.WalkSpeed = target
+	end
+	return target
 end
 
 -- Net worth for the underdog shield: cash + value of placed items.

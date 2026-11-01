@@ -23,6 +23,13 @@
 -- define everything in Init, before players can join); the client waits up to 30s and warns.
 -- Replay protection: pass `opts.nonce = true`; the client appends `ClientNet.getNonce()` as the
 -- last argument and the server burns it via AntiExploit.consumeNonce before the handler runs.
+-- The nonce must be the LAST argument and is counted by Schema.checkArgs like any other: a
+-- nonce-protected call must carry exactly #schema arguments (optional args included).
+--
+-- Client readiness (review P1-9): the client fires the core `PFS_Ready` event once its
+-- controllers have connected their listeners (`ClientNet.ready()`); the server runs every
+-- `Net.onClientReady(fn)` listener once per Player instance (deduped; rate 1 per 10 s). Send
+-- one-shot join snapshots from onClientReady, never from a fixed delay after PlayerAdded.
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
@@ -38,6 +45,7 @@ local Net = {}
 local TAG = "Net"
 local FOLDER_NAME = "Remotes"
 local NONCE_FUNCTION_NAME = "PFSNonce"
+local READY_EVENT_NAME = "PFS_Ready"
 local IS_SERVER = RunService:IsServer()
 local IS_STUDIO = RunService:IsStudio()
 local DEFAULT_FUNCTION_TIMEOUT = 10
@@ -248,7 +256,13 @@ local function gate(def: Definition, player: Player, args: { any }, argCount: nu
 			Log.error(TAG, "nonce-protected remote without AntiExploit", { name = def.name })
 			return false
 		end
-		if not ae.consumeNonce(player, args[#def.schema]) then
+		-- Exactly #schema args with the nonce last (review P2-8): an omitted optional arg
+		-- would otherwise shift the nonce out of the slot we read.
+		if argCount ~= #def.schema then
+			violation(player, def.name, "nonce", def.weight, "nonce must be the last argument")
+			return false
+		end
+		if not ae.consumeNonce(player, args[argCount]) then
 			return false
 		end
 	end
@@ -545,6 +559,93 @@ function Net.nonceFunction(): Function
 	return fn
 end
 
+-- Client readiness ----------------------------------------------------------------------------
+
+local readyListeners: { (player: Player) -> () } = {}
+local readyPlayers: { [Player]: boolean } = {}
+local readyBound = false
+
+-- The core `PFS_Ready` event (both sides). Rate 1 per 10 s; deduped per Player instance.
+function Net.readyEvent(): Event
+	local existing = registry[READY_EVENT_NAME]
+	if existing then
+		return existing.object :: Event
+	end
+	return Net.defineEvent(READY_EVENT_NAME, {}, { rate = { count = 1, perSeconds = 10 } })
+end
+
+local function bindReady()
+	if readyBound or not IS_SERVER then
+		return
+	end
+	readyBound = true
+	Net.readyEvent():OnServerEvent(function(player: Player)
+		if readyPlayers[player] then
+			return -- deduped: each Player instance is "ready" once per session
+		end
+		readyPlayers[player] = true
+		for _, fn in readyListeners do
+			task.spawn(function()
+				local ok, err: any = xpcall(fn, debug.traceback, player)
+				if not ok then
+					Log.error(TAG, "onClientReady listener failed", {
+						userId = player.UserId,
+						err = tostring(err),
+					})
+				end
+			end)
+		end
+	end)
+end
+
+-- Server: `fn(player)` runs once per Player instance after that client's listeners are
+-- connected. Also runs for players that were already ready when the listener subscribed.
+-- Returns an unsubscribe function.
+function Net.onClientReady(fn: (player: Player) -> ()): () -> ()
+	if not IS_SERVER then
+		error("Net.onClientReady is server-only", 2)
+	end
+	bindReady()
+	table.insert(readyListeners, fn)
+	for player in readyPlayers do
+		if player.Parent ~= nil then
+			task.spawn(fn, player)
+		end
+	end
+	return function()
+		local index = table.find(readyListeners, fn)
+		if index then
+			table.remove(readyListeners, index)
+		end
+	end
+end
+
+function Net.isClientReady(player: Player): boolean
+	return readyPlayers[player] == true
+end
+
+-- Client: resolves (waits for) every remote defined so far, so the OnClientEvent connections
+-- that follow attach synchronously instead of from a background WaitForChild. Returns the
+-- names that never appeared.
+function Net.resolveAll(): { string }
+	local missing = {}
+	for name, def in registry do
+		if resolveRemote(def) == nil then
+			table.insert(missing, name)
+		end
+	end
+	table.sort(missing)
+	return missing
+end
+
+-- Client: tells the server this client's listeners are connected (fire once, after Start).
+function Net.signalReady()
+	if IS_SERVER then
+		error("Net.signalReady is client-only", 2)
+	end
+	Net.readyEvent():FireServer()
+end
+
 -- Returns an existing definition by name (nil if not defined on this side yet).
 function Net.get(name: string): (Event | Function)?
 	local def = registry[name]
@@ -567,6 +668,7 @@ function Net.ready(): { string }
 	local missing = {}
 	if IS_SERVER then
 		getFolder()
+		bindReady()
 		for name, def in registry do
 			local remote = resolveRemote(def)
 			if not remote or remote.Parent == nil then
@@ -583,6 +685,7 @@ function Net.forgetPlayer(player: Player)
 	for _, def in registry do
 		def.limiter:reset(player.UserId)
 	end
+	readyPlayers[player] = nil
 end
 
 return Net

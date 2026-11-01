@@ -25,8 +25,10 @@ odds, timers, products and codes:
 | `theme` | `creatureNoun`, `pluralNoun`, `currencyName`, `currencyIcon`, `spawnerName`, `baseNoun` — every HUD string reads these |
 | `items` | the roster: `key`, `name`, `rarity` (core `Rarity.tiers` name), `income`/s, `price`, `weight`, `luckAffected`, placeholder `shape` + `rgb`. Original names only (A-6). |
 | `spawn` | `itemPeriodSeconds` (belt roll), `restockSeconds` (synced Appointment), `restockMinRarity`, `beltPositions` |
-| `plot` / `lock` / `theft` / `economy` | slots per rebirth, lock seconds, anti-grief knobs, rebirth cost curve, offline cap |
-| `products` | pass/product ids from the Creator Hub (0 = placeholder; BuildHealth warns) |
+| `plot` / `lock` / `theft` / `economy` | slots per rebirth, `pocketMax` (24) + overflow refund, lock seconds, anti-grief knobs (`newbieMaxTake`, `newbieCooldownSeconds`, `underdogRatio` of the server median), rebirth cost curve, offline cap |
+| `movement` | `baseWalkSpeed` (= StarterPlayer.CharacterWalkSpeed), `speedCoilWalkSpeed`, `tolerance` for the server speed checks |
+| `liveOps` | weekly AdminAbuse window in **UTC** (`weekdayUtc`, `startHourUtc`, `durationMinutes`); move the hour at each US DST change (comment in the file) |
+| `products` | pass/product ids from the Creator Hub (0 = placeholder; BuildHealth warns, and BLOCKS once `game.placeId` is set) |
 | `codes` | `{ code, reward = { cash = n } or { item = key, mutation = name }, maxUses, expiresAt }` |
 | `audio` | asset ids from `assets/ledger.csv`; id 0 is skipped (silent) |
 
@@ -84,6 +86,11 @@ Server services print `[PFS-MARK] <step> ok <detail>` at the moments the Studio 
 | `theftstart ok <item> from plot<n>` | item picked up from an open base | second client: steal prompt on an enemy pad |
 | `theft ok <item> slot<n>` | carried item delivered | walk home, deliver prompt on your floor |
 | `leave ok item returned` | carrier left mid-carry | kick the carrier from the Server datamodel |
+| `victimleft ok <item>` | the robbed owner left while their item was carried (item → their pocket before save) | kick the victim mid-carry |
+| `defense ok <victim> caught <thief>` | owner touched the carrier (drop) | owner walks into the carrier |
+| `speeddrop ok <thief> <speed>` | carrier exceeded base × carrySpeedMult × tolerance; item returned + flag | Server datamodel: set the carrier's `HumanoidRootPart.CFrame` forward 30 studs a few times while carrying |
+| `newbiegrab ok <amount>` | currency grab from a newbie-aura victim (capped, 60 s per pair, counts toward 3/24 h) | steal from a fresh profile |
+| `pocketfull ok <item> refund <cash>` | an item fit neither a slot nor the pocket and was sold | `/pfs give` with a full base and 24 pocket items |
 | `rebirth ok x<mult>` | rebirth performed | REBIRTH button (`/pfs cash 1000000` first) or `/pfs rebirth` |
 | `offline ok <cash> for <duration>` | offline accrual applied on join | `/pfs offline 3600` or rejoin after income |
 | `code ok <CODE>` | code redeemed | CODES -> `WELCOME` |
@@ -98,10 +105,30 @@ is visible to the room. `/pfs help` lists everything.
 
 ## Anti-grief defaults (GameConfig.theft)
 
-- Newbie aura 24 h: thieves take 5% of cash, never creatures.
-- Theft cap: 3 successful thefts per victim per 24 h (profile `TheftLog`).
-- Underdog shield: bottom 25% of server net worth is immune unless they stole in the last 24 h.
-- Drop on hit: the owner touching the carrier returns the item; death or leaving returns it too.
+- Newbie aura 24 h: thieves take min(5% of cash, `newbieMaxTake` = 500), never creatures; one grab
+  per (thief, victim) per 60 s; every grab counts toward the theft cap and forfeits the thief's
+  underdog shield, like an item theft.
+- Theft cap: 3 thefts/grabs per victim per 24 h (profile `TheftLog`), re-checked inside the update
+  that removes the item, together with the lock and the exact item uid.
+- Underdog shield: net worth below 25% of the server median (needs ≥ 2 loaded players) is immune
+  unless they stole in the last 24 h.
+- Drop on hit: the owner touching the carrier returns the item; death or leaving returns it too
+  (to a slot, else the victim's pocket). A victim who leaves mid-carry gets the item in their
+  pocket before their profile saves (`DataService.beforeRelease`).
+- Speed: carriers are re-slowed at 10 Hz and dropped when the server-sampled speed exceeds
+  base × carrySpeedMult × `movement.tolerance`; everyone is watched by
+  `AntiExploit.watchMovement`, and buy/steal/deliver distance checks use that history.
+
+## Data contracts the template relies on
+
+- Dev products use `applyGrant` (inside the receipt's DataService.update) + `afterGrant`; codes use
+  `applyReward(data, …)` + `afterReward`. Grant code must not yield or call DataService.
+- Pocket is bounded by `plot.pocketMax`; paid grants and returned stolen items may exceed it (never
+  destroyed), everything else that does not fit is refunded at `plot.pocketOverflowRefund`.
+- Offline accrual pays `IncomeService.baseIncome` (slots × rebirth × passes; no event/admin
+  multipliers). `LastSeen` is written in `beforeRelease` with a 30 s backup stamp.
+- First HUD/LiveOps/leaderboard snapshots go out on `Net.onClientReady`; the client Bootstrap
+  calls `ClientNet.ready()` after every controller started.
 
 ## Known placeholders
 

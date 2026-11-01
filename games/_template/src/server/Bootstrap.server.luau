@@ -262,8 +262,16 @@ if #missing > 0 then
 	Log.error(TAG, "remotes missing after Start", { names = missing })
 end
 
--- 7. Join funnel + the boot marker the regression recipe waits for.
+-- 7. Join funnel, server-side movement watch, and the boot marker the regression recipe waits for.
+-- Movement ceiling: the fastest legitimate walk speed (Speed Coil) × tolerance. Carriers get a
+-- tighter per-carry check in TheftService; this one catches speed/teleport hacks for everyone
+-- and feeds AntiExploit.wasNear (buy/steal/deliver distance checks).
+local MAX_MOVE_SPEED = math.max(
+	GameConfig.movement.baseWalkSpeed,
+	GameConfig.movement.speedCoilWalkSpeed
+) * GameConfig.movement.tolerance
 local function onJoin(player: Player)
+	AntiExploit.watchMovement(player, { maxSpeed = MAX_MOVE_SPEED })
 	Analytics.funnel(player, AnalyticsEvents.FunnelStep.Spawned, "Spawned")
 	Log.info(TAG, "joined", { userId = player.UserId, name = player.Name })
 end

@@ -38,6 +38,47 @@ return GameConfig
         cfg = rc.parse_game_config("local TestUniverseId = 5\nlocal UniverseId = 7\n")
         self.assertEqual(cfg["universe"], 7)
 
+    def test_parses_camel_case(self):
+        src = "GameConfig.game = {\n\tuniverseId = 123,\n\tplaceId = 456,\n\tgroupId = 789,\n}\n"
+        cfg = rc.parse_game_config(src)
+        self.assertEqual(cfg, {"universe": 123, "place": 456, "group": 789})
+
+    def test_camel_case_prefix_not_matched(self):
+        cfg = rc.parse_game_config("local servePlaceId = 9\nplaceId = 4\n")
+        self.assertEqual(cfg["place"], 4)
+
+    def test_real_template_game_config(self):
+        """The shipped template must parse (review P3-1: it used to return all None)."""
+        path = rc.REPO / "games" / "_template" / "src" / "shared" / "GameConfig.luau"
+        self.assertEqual(path, rc.game_config_path("_template"))
+        cfg = rc.parse_game_config(path.read_text(encoding="utf-8"))
+        self.assertEqual(cfg["universe"], 0)
+        self.assertEqual(cfg["place"], 0)
+        self.assertEqual(cfg["group"], 0)
+
+
+class SecretHeaderTests(unittest.TestCase):
+    def test_secret_names(self):
+        for name in ("x-api-key", "X-API-Key", "Authorization", "authorization", "X-Auth-Token",
+                     "Proxy-Authorization", "X-Session-Token", "Cookie", "x-client-secret"):
+            self.assertTrue(rc.is_secret_header(name), name)
+        for name in ("Content-Type", "Accept", "User-Agent", "Content-Length"):
+            self.assertFalse(rc.is_secret_header(name), name)
+
+    def test_dry_run_redacts_authorization(self):
+        lines: list[str] = []
+        t = rc.Transport(dry_run=True, log=lines.append)
+        t.request("GET", "https://example.invalid/x", headers={
+            "Authorization": "Bearer SECRET123",
+            "x-api-key": "KEY456",
+            "Content-Type": "application/json",
+        })
+        joined = "\n".join(lines)
+        self.assertNotIn("SECRET123", joined)
+        self.assertNotIn("KEY456", joined)
+        self.assertIn("application/json", joined)
+        self.assertEqual(joined.count("<redacted>"), 2)
+
 
 class UpdateMaskTests(unittest.TestCase):
     def test_mask_is_top_level_keys_in_order(self):
@@ -63,6 +104,17 @@ class UpdateMaskTests(unittest.TestCase):
     def test_empty_patch(self):
         with self.assertRaises(ValueError):
             rc.build_update_mask({})
+
+
+class MultipartQuoteTests(unittest.TestCase):
+    def test_quote_and_crlf_escaped(self):
+        body, _ = rc.encode_multipart({"fileContent": ('a"b\r\nX-Evil: 1.glb', b"x", "model/gltf-binary")},
+                                      boundary="B")
+        self.assertIn(b'filename="a%22b%0D%0AX-Evil: 1.glb"', body)
+        self.assertNotIn(b"\r\nX-Evil", body)
+
+    def test_plain_filename_unchanged(self):
+        self.assertEqual(rc.multipart_quote("crate.glb"), "crate.glb")
 
 
 class MultipartTests(unittest.TestCase):

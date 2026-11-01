@@ -23,6 +23,7 @@ export type Deps = {
 	Log: typeof(require(ReplicatedStorage.PFS.Shared.Log)),
 	DataService: typeof(require(game:GetService("ServerScriptService").PFS.Server.DataService)),
 	Analytics: typeof(require(game:GetService("ServerScriptService").PFS.Server.Analytics)),
+	AntiExploit: typeof(require(game:GetService("ServerScriptService").PFS.Server.AntiExploit)),
 }
 
 local TAG = "Plot"
@@ -393,6 +394,8 @@ local function placeCharacter(player: Player, character: Model)
 	if spawnPart and spawnPart:IsA("BasePart") then
 		task.defer(function()
 			if character.Parent ~= nil then
+				-- Server-initiated move: tell the movement watch so it is not a "teleport".
+				requireDeps().AntiExploit.expectTeleport(player, 1)
 				character:PivotTo(spawnPart.CFrame * CFrame.new(0, 3.5, 0))
 			end
 		end)
