@@ -56,6 +56,7 @@ src/server/services/
   AdminHooks     real implementations behind /pfs commands (+ restock, pass, profile, wipe)
   EventHooks     event mutation tiers, weekly AdminAbuse window, LiveOps -> Toast
   Mark           [PFS-MARK] printer
+  TestHarness    Studio-only ServerStorage.PFS_TestHook: state / age / give / cash / admin
 src/client/Bootstrap.client.luau       config, remotes, audio, controller lifecycle
 src/client/controllers/
   SettingsController   reduced motion + volumes (LocalPlayer attributes)
@@ -84,7 +85,7 @@ Server services print `[PFS-MARK] <step> ok <detail>` at the moments the Studio 
 | `income ok <value>` | income/sec first becomes > 0 | place anything |
 | `lock ok <mm:ss> remaining` | lock activated | LOCK button or the door prompt |
 | `lockexpired ok` | lock countdown hit zero | wait, or `/pfs lock 3` |
-| `theftstart ok <item> from plot<n>` | item picked up from an open base | second client: steal prompt on an enemy pad |
+| `theftstart ok <item> from plot<n>` | item picked up from an open base | Server & Clients ×2: hook `age(victim, 25)` (newbie aura), then the thief holds the StealPrompt on the victim's pad |
 | `theft ok <item> slot<n>` | carried item delivered | walk home, deliver prompt on your floor |
 | `leave ok item returned` | carrier left mid-carry | kick the carrier from the Server datamodel |
 | `victimleft ok <item>` | the robbed owner left while their item was carried (item → their pocket before save) | kick the victim mid-carry |
@@ -101,6 +102,11 @@ Server services print `[PFS-MARK] <step> ok <detail>` at the moments the Studio 
 
 The recipe's `latejoin` and `console` markers are produced by the playtester, not by the game:
 `latejoin` is a `[PFS-MARK] latejoin fail` only when PlotService finds no free plot.
+
+In Studio, the server also exposes `ServerStorage.PFS_TestHook` (`TestHarness`, core `TestHooks`).
+The MCP's `execute_luau` cannot reach live services through `require`, so it reads and sets up
+state with `PFS_TestHook:Invoke("state", userId)` and the like. The hook is never created outside
+Studio.
 
 Chat commands go through `/pfs <cmd>` (alias `/admin`). `!cmd` in chat also works for admins but
 is visible to the room. `/pfs help` lists everything.
