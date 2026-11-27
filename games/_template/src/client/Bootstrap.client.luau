@@ -10,6 +10,14 @@
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Players = game:GetService("Players")
 
+-- With `emitLegacyScripts: false` Rojo emits this as a Script with RunContext = Client, and such
+-- a script runs wherever it sits: once in StarterPlayerScripts itself and once in the copy under
+-- the player's PlayerScripts. Only the per-player copy may start, or every ScreenGui is built
+-- twice and every remote gets two listeners.
+if not script:IsDescendantOf(Players) then
+	return
+end
+
 local Shared = ReplicatedStorage.PFS.Shared
 local Client = ReplicatedStorage.PFS.Client
 

@@ -113,8 +113,11 @@ end
 local function buildPlot(index: number, parent: Instance): Model
 	local angle = (index - 1) / GameConfig.game.serverSize * math.pi * 2
 	local center = Vector3.new(math.cos(angle) * PLOT_RADIUS, 1.5, math.sin(angle) * PLOT_RADIUS)
-	-- Face the plaza: door on the side nearest the origin.
+	-- Door on the side nearest the origin. lookAt points local -Z at the plaza, but the door,
+	-- front fence, sign and spawn are built at local +Z, so turn the frame half a circle: local
+	-- +Z is the plaza side, local -Z (back wall, slot rows) is the far side.
 	local plotCFrame = CFrame.lookAt(center, Vector3.new(0, center.Y, 0))
+		* CFrame.Angles(0, math.pi, 0)
 
 	local model = Instance.new("Model")
 	model.Name = `Plot{index}`
@@ -184,7 +187,8 @@ local function buildPlot(index: number, parent: Instance): Model
 		pad.Transparency = 0.6
 		local attachment = Instance.new("Attachment")
 		attachment.Name = "ItemAttachment"
-		attachment.Position = Vector3.new(0, SLOT_PAD.Y / 2 + 1.2, 0)
+		-- Turned to face the door: item models look down local -Z, and a visitor walks in from +Z.
+		attachment.CFrame = CFrame.new(0, SLOT_PAD.Y / 2 + 1.2, 0) * CFrame.Angles(0, math.pi, 0)
 		attachment.Parent = pad
 		pad.Parent = slots
 	end
