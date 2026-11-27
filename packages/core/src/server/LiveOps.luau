@@ -478,20 +478,31 @@ function LiveOps.Start()
 	started = true
 	local d = requireDeps()
 
-	local okSub, result = pcall(function()
-		return MessagingService:SubscribeAsync(TOPIC, onMessage)
-	end)
-	if okSub then
+	-- Subscribe in the background. SubscribeAsync yields, and in an unpublished Studio place it
+	-- never returns: Bootstrap runs every Start in sequence, so waiting here left PlotService and
+	-- every game service unstarted (no plot, empty belt, no boot marker). Until the subscription
+	-- lands `messagingOk` is false and events stay per-server, exactly as on a failed subscribe.
+	task.spawn(function()
+		local okSub, result = pcall(function()
+			return MessagingService:SubscribeAsync(TOPIC, onMessage)
+		end)
+		if not okSub then
+			d.Log.warn(
+				TAG,
+				"SubscribeAsync failed; events are per-server only",
+				{ err = tostring(result) }
+			)
+			return
+		end
+		if deps == nil then
+			-- LiveOps.reset() ran while the subscribe was in flight.
+			(result :: RBXScriptConnection):Disconnect()
+			return
+		end
 		subscription = result
 		messagingOk = true
-	else
-		messagingOk = false
-		d.Log.warn(
-			TAG,
-			"SubscribeAsync failed; events are per-server only",
-			{ err = tostring(result) }
-		)
-	end
+		d.Log.info(TAG, "messaging subscribed")
+	end)
 
 	Players.PlayerAdded:Connect(bindPlayer)
 	for _, player in Players:GetPlayers() do
