@@ -52,3 +52,94 @@ regression: steps that need a second player or a published universe were not run
 - Phone-width UI, the completion toast's look, and anything about how it feels to play.
 - Console was read for errors after each step and none appeared, but the full `console ok`
   count from the regression recipe was not computed.
+
+## Session 4 — day 2 and 3 features (same day, same setup)
+
+Boot was clean: `boot ok PLAYTEST READY`, 0 blockers, 17 remotes, no error lines.
+
+| Checked | Result |
+|---|---|
+| All twelve characters as Perfect figures | all rendered on pedestals, looked at in two screenshots; 28 parts counted for one figure |
+| Dispenser | hub, 8 lanes and 24 slats present; slats moved 1.25 studs in 0.4 s |
+| Belt slide | a new part started 7.6 studs from the centre and settled on its pad at 14.0 in about 1.1 s |
+| HUD panel | `MANNEQUIN 2/3`, chips `HEAD:Kite`, `BODY:Witch`, `LEGS:empty` after two mounts |
+| Remove a part | `Assembly_Discard("Body")` emptied the chip; `discard ok ember_body Body refund 32500` |
+| Remove from an empty slot | nothing changed |
+| Completion banner | visible, `PERFECT! x3 / Breezy Courier Kite` |
+| Gold head on a Perfect | figure is Gold, nameplate `+22/s`; `incometick ok … +22/s` |
+| Collection count | `COLLECTION 1/12` after the first assembled Perfect; figures granted by admin do not count |
+| Leaderstats | `Figures=1, Rebirths=0, Coins=32824` |
+
+Found and fixed after this session, so type-checked but not replayed: belt parts all faced the
+same way (now each faces outward from the hub); the banner showed income before the mutation
+bonus (now the same number as the nameplate).
+
+Not run in this session either: anything with a second player, phone width, reduced motion,
+and the chip buttons by actual taps (the discard was fired through the remote directly).
+
+## Session 5 — fixes from the second code review
+
+| Checked | Result |
+|---|---|
+| Belt parts face outward | all six on the belt faced away from the hub (five measured by eye or toe position, one body had no measurable front) |
+| Rebirth clears the mannequin | a mounted head was gone after `/pfs rebirth`: `MANNEQUIN 0/3` |
+| Rebirth inside the income marker's window | no `incometick` line at all (previously a false `fail`) |
+| Buy one floor part after rebirth | 75 -> 50 Coins, `MANNEQUIN 1/3` |
+| Remove that part with nothing earning | refused; mannequin stayed `1/3`, no `discard` marker |
+| Top-up | an admin took 40 Coins (10 left, two slots empty, nothing earning); within 7 s `stipend ok 40`, back to 50 |
+| Boot | `boot ok PLAYTEST READY`, no error lines |
+
+Changed in the same round and not looked at in Studio: the banner's new position and width,
+its name line shrinking to fit, the Duo tint color, and the gamer's hair color.
+
+## Mesh kit - loader checked with stand-in parts (no upload yet)
+
+Edit mode, calling the real `ChibiKit.ingest` on models built from empty MeshParts laid out the
+way the Blender file lays them out, then distorted the way an importer might:
+
+| Stand-in kit | Result |
+|---|---|
+| 1 unit = 1 stud, unrotated | 7 of 7 pieces recovered; position, size and rotation error 0.0000 |
+| 100 times too big, turned and tilted, 500 studs away | same |
+| 3.57 times too small, turned 180 degrees | same |
+| one marker removed | refused: `markers for body are missing` |
+
+This proves the arithmetic, not the import. The real kit has not been uploaded, so its piece
+names, shading, glass and handedness in Roblox are all unseen. (After this run the refusal was
+changed to leave no pieces behind; that change is type-checked only.)
+
+## Session 6 (2026-11-28) - the real kit in Roblox
+
+Uploaded `assets/out/chibi_kit.glb` through Studio's Open Cloud bridge as one Model:
+asset `135806297922225`, moderation `Approved`, owner user `4744569863`. Synced the repo into
+the dev place (`94751128579398`) with Rojo and played it in Studio.
+
+| Checked | Result |
+|---|---|
+| What the importer made | 80 MeshParts, each inside a `<name>_Node` Model; piece names kept exactly; 1 unit = 1 stud; front at -Z, up at +Y |
+| Mirroring | none: the body anchor sits at -12 X with front at -Z, a turn and not a flip; Quill's book is on the character's right as modelled |
+| Load in a running server | `chibikit ok 71 pieces` before `boot ok PLAYTEST READY`, inside the 6 s wait, two runs |
+| All 12 characters | built from kit meshes only (13 to 18 meshes each, 0 primitives); faces, hair, hats and outfits read correctly; the bubble helmet is see-through |
+| Belt | eight pads showed mesh parts facing outward |
+| Finished figures | a Perfect (Mochi) and a Mashup (Ember head, Quill body, Comet legs) stood on their pads on plot 1 |
+| Nameplate height | sat about a stud too high over a witch hat (6.56); now measured from each piece's real box (6.06) |
+| Console | no errors other than the DataStore-access lines Studio always prints for this place |
+
+Captures (not in git): `build/chibi-kit-ingame/`.
+
+Not looked at: phone-sized screens, low graphics quality, the mannequin up close, the
+reveal banner with mesh figures, theft carrying a mesh figure, two players, a live server.
+
+### After the code review of the kit loader (same day)
+
+Three hardening changes to `ChibiKit` from the `luau-reviewer` pass, replayed in Studio:
+
+| Checked | Result |
+|---|---|
+| Boot with the real kit | `chibikit ok 71 pieces`, `boot ok PLAYTEST READY`, 70 MeshParts in the world, no new errors |
+| Stand-in kit, good markers | accepted, 3 of 3 pieces; `ready()` stays false until the loader says otherwise |
+| Stand-in kit, front and up markers in one line | refused: `markers for head are missing`, no pieces kept |
+| Stand-in kit, up marker 1.4 degrees off | accepted |
+| Empty model after a good one | no pieces kept, `ready()` false |
+
+Not exercised: `ingest` throwing part-way (the new `pcall`); that path is type-checked only.
