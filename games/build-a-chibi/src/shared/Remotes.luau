@@ -31,6 +31,8 @@ Remotes.names = {
 	"Deliver",
 	"Rebirth",
 	"Lock",
+	"Assembly_Discard",
+	"Assembly_Event",
 	"Shop_Prompt",
 	"Code_Redeem",
 	"Admin_Command",
@@ -69,6 +71,11 @@ Remotes.Rebirth = Net.defineEvent("Rebirth", {}, { rate = { count = 2, perSecond
 
 Remotes.Lock = Net.defineEvent("Lock", {}, { rate = { count = 3, perSeconds = 5 } })
 
+-- Take the part off own mannequin slot ("Head" | "Body" | "Legs") for a partial refund.
+Remotes.Assembly_Discard = Net.defineEvent("Assembly_Discard", {
+	Schema.enum({ "Head", "Body", "Legs" }),
+}, { rate = { count = 3, perSeconds = 5 } })
+
 -- Ask the server to prompt a Robux purchase for catalog key.
 Remotes.Shop_Prompt = Net.defineEvent("Shop_Prompt", {
 	Schema.string({ max = 32, pattern = "^[%a_][%w_]*$" }),
@@ -96,6 +103,15 @@ Remotes.HUD_State = Net.defineEvent("HUD_State", {}, { rate = { count = 1, perSe
 -- { beltIndex, key, name, rarity, mutation, position } when an item lands on the belt.
 Remotes.Spawn_Reveal = Net.defineEvent(
 	"Spawn_Reveal",
+	{},
+	{ rate = { count = 1, perSeconds = 60 } }
+)
+
+-- Mannequin activity, to every client (world VFX) with `userId` so the owner also gets the
+-- banner: { kind = "mounted" | "completed" | "discarded", userId, plotIndex, slot, key, name,
+-- rarity, mutation, mounted, tier?, mult?, income?, plotSlot? }.
+Remotes.Assembly_Event = Net.defineEvent(
+	"Assembly_Event",
 	{},
 	{ rate = { count = 1, perSeconds = 60 } }
 )

@@ -122,6 +122,14 @@ for _, character in Roster.characters do
 end
 GameConfig.items = items
 
+-- Uploaded assets. 0 means "not uploaded": the game then draws that thing without it.
+-- chibiKit is the one Model holding every character mesh (scripts/assets/chibi_kit/build_kit.py;
+-- row in assets/ledger.csv). It must be owned by whoever owns the experience (your user, or the
+-- group it is published under), or InsertService will refuse to load it.
+GameConfig.assets = {
+	chibiKit = 135806297922225,
+}
+
 GameConfig.figure = {
 	slots = FigureRules.SLOTS,
 	multipliers = Roster.multipliers,

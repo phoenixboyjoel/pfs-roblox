@@ -3,7 +3,8 @@
 -- the deps table, then runs Init on every core + game service and Start on every one, in the
 -- fixed order below. BuildHealth records each Start so the MCP playtest can read the verdict.
 --
--- Order matters: DataService before anything that reads profiles; PlotService before
+-- Order matters: DataService before anything that reads profiles; ChibiKit before anything
+-- that builds a model (its Start waits a few seconds, at most, for the mesh kit); PlotService before
 -- IncomeService (plot assignment on join); AssemblyService after both (mannequins stand in the
 -- plots, figures are placed through IncomeService) and before SpawnService (buying a part
 -- mounts it); LockService before TheftService (lock checks);
@@ -52,10 +53,12 @@ local Remotes = require(ReplicatedStorage.Game.Shared.Remotes)
 -- 3. Game services (required after Config.load so their module-level reads are correct).
 local Services = ServerScriptService.Game.services
 local GameState = require(Services.GameState)
+local ChibiKit = require(Services.ChibiKit)
 local PlotService = require(Services.PlotService)
 local IncomeService = require(Services.IncomeService)
 local AssemblyService = require(Services.AssemblyService)
 local NameDenylist = require(Services.NameDenylist)
+local LeaderstatsService = require(Services.LeaderstatsService)
 local SpawnService = require(Services.SpawnService)
 local LockService = require(Services.LockService)
 local TheftService = require(Services.TheftService)
@@ -129,6 +132,13 @@ local steps: { Step } = {
 		start = GroupPerk.Start,
 	},
 	{
+		name = "ChibiKit",
+		init = function()
+			ChibiKit.Init(deps :: any)
+		end,
+		start = ChibiKit.Start,
+	},
+	{
 		name = "PlotService",
 		init = function()
 			PlotService.Init(deps :: any)
@@ -176,6 +186,13 @@ local steps: { Step } = {
 			RebirthService.Init(deps :: any)
 		end,
 		start = RebirthService.Start,
+	},
+	{
+		name = "LeaderstatsService",
+		init = function()
+			LeaderstatsService.Init(deps :: any)
+		end,
+		start = LeaderstatsService.Start,
 	},
 	{
 		-- ShopService owns Monetization.Init/Start and RewardedVideo.Init/Start.

@@ -4,8 +4,9 @@
 -- ModuleScripts under `controllers/` with the same Init/Start contract as server services.
 --
 -- Order: Settings (reduced motion must be known before any GUI builds) -> Toast (every other
--- controller may push a toast) -> HUD -> Shop -> Leaderboard -> SpawnReveal -> ChatCommand ->
--- Tutorial (last, so its banner sits on top of a finished HUD).
+-- controller may push a toast) -> HUD -> Workbench (reads HUD state) -> Shop -> Leaderboard ->
+-- SpawnReveal -> BeltMotion -> FigureReveal -> ChatCommand -> Tutorial (last, so its banner
+-- sits on top of a finished HUD).
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Players = game:GetService("Players")
@@ -66,9 +67,12 @@ local order = {
 	"SettingsController",
 	"ToastController",
 	"HUDController",
+	"WorkbenchController",
 	"ShopController",
 	"LeaderboardController",
 	"SpawnRevealController",
+	"BeltMotionController",
+	"FigureRevealController",
 	"ChatCommandController",
 	"TutorialController",
 }

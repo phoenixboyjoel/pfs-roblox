@@ -16,6 +16,7 @@ local GameConfig = require(ReplicatedStorage.Game.Shared.GameConfig)
 local Remotes = require(ReplicatedStorage.Game.Shared.Remotes)
 local GameState = require(script.Parent.GameState)
 local IncomeService = require(script.Parent.IncomeService)
+local AssemblyService = require(script.Parent.AssemblyService)
 local Mark = require(script.Parent.Mark)
 
 local RebirthService = {}
@@ -61,12 +62,16 @@ function RebirthService.applyInData(
 	-- The spend is folded into the reset: cash goes to startingCash either way.
 	data.Cash = GameConfig.economy.startingCash
 	data.Slots = {}
+	-- The mannequin resets too. If parts survived, mounting two expensive ones before a rebirth
+	-- and removing them after would carry half their price across the reset.
+	data.Workbench = {}
 	return true, data.Rebirths, cost
 end
 
 -- After-commit half: render, recompute, save, analytics, toast.
 function RebirthService.afterRebirth(player: Player, newCount: number, cost: number, free: boolean)
 	local d = requireDeps()
+	AssemblyService.refresh(player)
 	IncomeService.renderAll(player)
 	IncomeService.recompute(player)
 	d.DataService.save(player)

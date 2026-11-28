@@ -17,6 +17,8 @@ local ServerScriptService = game:GetService("ServerScriptService")
 local Shared = ReplicatedStorage.PFS.Shared
 local Mutations = require(Shared.Mutations)
 local Format = require(Shared.Format)
+local Economy = require(Shared.Economy)
+local AnalyticsEvents = require(Shared.AnalyticsEvents)
 
 local GameConfig = require(ReplicatedStorage.Game.Shared.GameConfig)
 local Remotes = require(ReplicatedStorage.Game.Shared.Remotes)
@@ -32,6 +34,8 @@ local AssemblyService = {}
 export type Deps = {
 	Log: typeof(require(Shared.Log)),
 	DataService: typeof(require(ServerScriptService.PFS.Server.DataService)),
+	AntiExploit: typeof(require(ServerScriptService.PFS.Server.AntiExploit)),
+	Analytics: typeof(require(ServerScriptService.PFS.Server.Analytics)),
 }
 
 export type Status = "mounted" | "completed" | "rejected"
@@ -76,6 +80,7 @@ local GHOST_SIZE: { [string]: Vector3 } = {
 local GHOST_COLOR = Color3.fromRGB(230, 222, 208)
 local GHOST_SHOWN = 0.78
 local STAND_COLOR = Color3.fromRGB(70, 60, 52)
+local STIPEND_CHECK_SECONDS = 5
 
 local deps: Deps? = nil
 local started = false
@@ -291,25 +296,41 @@ function AssemblyService.wouldComplete(player: Player, key: string): boolean
 	return mountedAt(bench, def.slot :: string) == nil and validCount(bench) == SLOT_TOTAL - 1
 end
 
+-- Floor price of filling every mannequin slot that is empty, treating `alsoFilled` as filled
+-- and `alsoEmpty` as empty. The floor price of a slot is the starter character's part for it,
+-- which SpawnService keeps on the belt at all times.
+local function floorCost(
+	bench: { [string]: GameState.OwnedItem },
+	alsoFilled: string?,
+	alsoEmpty: string?
+): number
+	local floorCharacter = GameConfig.figure.starterKit.character
+	local cost = 0
+	for _, slot in FigureRules.SLOTS do
+		local empty = slot == alsoEmpty or (slot ~= alsoFilled and mountedAt(bench, slot) == nil)
+		if empty then
+			local floor = FigureCatalog.part(floorCharacter, slot)
+			cost += if floor then floor.price else 0
+		end
+	end
+	return cost
+end
+
+-- True while nothing can earn for this profile: no figure on a pedestal and none in the pocket
+-- waiting to be placed. This is the state in which running out of cash is a dead end.
+local function nothingEarning(data: GameState.Profile): boolean
+	return GameState.usedSlots(data) == 0 and #data.Pocket == 0
+end
+
 -- What the player still has to spend, at floor prices, to finish the figure after mounting
--- `key`: the sum of the cheapest part for every slot that would still be empty. 0 when `key`
--- completes the figure or is not a part.
+-- `key`. 0 when `key` completes the figure or is not a part.
 function AssemblyService.costToFinishAfter(player: Player, key: string): number
 	local def = partDef(key)
 	local data = profileData(player)
 	if def == nil or data == nil then
 		return 0
 	end
-	local bench = benchOf(data)
-	local floorCharacter = GameConfig.figure.starterKit.character
-	local cost = 0
-	for _, slot in FigureRules.SLOTS do
-		if slot ~= def.slot and mountedAt(bench, slot) == nil then
-			local floor = FigureCatalog.part(floorCharacter, slot)
-			cost += if floor then floor.price else 0
-		end
-	end
-	return cost
+	return floorCost(benchOf(data), def.slot, nil)
 end
 
 -- A finished figure made of three parts (one per slot), or nil if the three are not one Head,
@@ -427,8 +448,22 @@ function AssemblyService.afterAdd(player: Player, item: GameState.OwnedItem, res
 	local def = GameState.itemDef(item.key)
 	local slot = result.slot or "?"
 
+	local rt = GameState.runtime(player)
+	local plotIndex = if rt then rt.plotIndex else 0
 	if result.status == "mounted" then
 		Mark.ok("part", `{item.key} {slot} {result.mounted}/{SLOT_TOTAL}`)
+		-- Only the owner's client reacts to a mount, so only the owner is told.
+		Remotes.Assembly_Event:FireClient(player, {
+			kind = "mounted",
+			userId = player.UserId,
+			plotIndex = plotIndex,
+			slot = slot,
+			key = item.key,
+			name = if def then def.name else item.key,
+			rarity = if def then def.rarity else "Common",
+			mutation = item.mutation,
+			mounted = result.mounted,
+		})
 		Remotes.Toast:FireClient(player, {
 			text = `{if def then def.name else item.key} mounted! {result.mounted}/{SLOT_TOTAL}`,
 			kind = "rarity",
@@ -464,16 +499,28 @@ function AssemblyService.afterAdd(player: Player, item: GameState.OwnedItem, res
 		mutation = figure.mutation,
 		placement = result.placement,
 	})
-	-- TODO(joel): placeholder copy for the completion toast.
-	local name = if figureDef then figureDef.name else figure.key
-	Remotes.Toast:FireClient(player, {
-		text = if tier == "Mashup"
-			then `Built {name}! +{Format.abbrev(if figureDef then figureDef.income else 0)}/s`
-			else `{string.upper(tier)}! Built {name} x{mult}`,
-		kind = if tier == "Mashup" then "rarity" else "warning",
-		color = nil,
-		seconds = 4,
-		sound = "place",
+	-- The owner's client shows the completion banner from this event; everyone gets the world
+	-- effect at the pedestal. (A figure that went to the pocket already got IncomeService's toast.)
+	Remotes.Assembly_Event:FireAllClients({
+		kind = "completed",
+		userId = player.UserId,
+		plotIndex = plotIndex,
+		slot = slot,
+		key = figure.key,
+		name = if figureDef then figureDef.name else figure.key,
+		rarity = if figureDef then figureDef.rarity else "Common",
+		mutation = figure.mutation,
+		mounted = 0,
+		tier = tier,
+		mult = mult,
+		-- What it actually earns for this player: mutation, rebirth and passes included, the
+		-- same number the pedestal nameplate shows.
+		income = GameState.itemIncome(
+			figure,
+			IncomeService.rebirthMult(player),
+			IncomeService.passMult(player)
+		),
+		plotSlot = if result.placement == "slot" then result.value else 0,
 	})
 	-- Regression marker: the first figure of a session must be earning 3 s later. Judged on the
 	-- income rate, not on cash going up, so buying another part in that window is not a fail.
@@ -514,6 +561,121 @@ function AssemblyService.addPart(player: Player, item: GameState.OwnedItem): Res
 	end
 	AssemblyService.afterAdd(player, item, result :: Result)
 	return result
+end
+
+export type DiscardRefusal = "empty" | "reserve"
+
+-- Takes the part off `slot` and pays back `plot.pocketOverflowRefund` of what it cost (the
+-- same rate the template uses when it has to sell an item that does not fit). One update:
+-- the part and the refund move together or not at all. Returns the refund, or nil and why:
+-- "empty" (nothing there, or the profile is gone) or "reserve".
+--
+-- "reserve" is the no-soft-lock rule again. A removal pays half but re-opens a whole slot, so
+-- while nothing is earning it is refused if the player would end up holding less than the floor
+-- price of every slot left empty.
+function AssemblyService.discard(player: Player, slot: string): (number?, DiscardRefusal?)
+	local d = requireDeps()
+	local removed: GameState.OwnedItem? = nil
+	local refusal: DiscardRefusal = "empty"
+	local refund = 0
+	local balance = 0
+	d.DataService.update(player, function(raw)
+		local data = raw :: GameState.Profile
+		sanitizeBench(data)
+		local bench = benchOf(data)
+		local item = bench[slot]
+		if item == nil then
+			return
+		end
+		local def = partDef(item.key)
+		local back = math.floor(
+			(if def then def.price else 0)
+				* Mutations.multiplier(item.mutation)
+				* GameConfig.plot.pocketOverflowRefund
+		)
+		if nothingEarning(data) and (data.Cash or 0) + back < floorCost(bench, nil, slot) then
+			refusal = "reserve"
+			return
+		end
+		if back > 1000 then
+			-- A big refund is a legitimate jump; tell the currency watch before it lands.
+			d.AntiExploit.expectCurrencyJump(player, 3)
+		end
+		bench[slot] = nil
+		data.Cash = Economy.clampCurrency((data.Cash or 0) + back)
+		refund = back
+		balance = data.Cash
+		removed = item
+	end)
+	local item = removed
+	if item == nil then
+		return nil, refusal
+	end
+	AssemblyService.refresh(player)
+	local def = partDef(item.key)
+	local rt = GameState.runtime(player)
+	local data = profileData(player)
+	Mark.ok("discard", `{item.key} {slot} refund {refund}`)
+	if refund > 0 then
+		d.Analytics.economy(
+			player,
+			"Source",
+			AnalyticsEvents.Currency.Cash,
+			refund,
+			balance,
+			AnalyticsEvents.Transaction.Gameplay,
+			"part_discard",
+			nil
+		)
+	end
+	Remotes.Assembly_Event:FireClient(player, {
+		kind = "discarded",
+		userId = player.UserId,
+		plotIndex = if rt then rt.plotIndex else 0,
+		slot = slot,
+		key = item.key,
+		name = if def then def.name else item.key,
+		rarity = if def then def.rarity else "Common",
+		mutation = item.mutation,
+		mounted = if data then FigureRules.mountedCount(benchOf(data)) else 0,
+	})
+	-- TODO(joel): placeholder copy for the discard toast.
+	Remotes.Toast:FireClient(player, {
+		text = `Removed {if def then def.name else item.key}. +{Format.abbrev(refund)} {GameConfig.theme.currencyName}`,
+		kind = "info",
+		seconds = 3,
+		sound = "close",
+	})
+	IncomeService.pushState(player)
+	return refund, nil
+end
+
+-- The backstop behind the spend guards. If nothing is earning and the player holds less than
+-- the floor price of their empty mannequin slots, top them up to exactly that. The guards in
+-- SpawnService.buy and discard should make this unreachable by spending; it exists for the ways
+-- income can drop to zero that no spend guard sees (the only figure is stolen) and for any
+-- path added later. It can never raise cash above one floor figure, so there is nothing to farm.
+-- Returns the amount granted (0 almost always).
+function AssemblyService.ensureFloor(player: Player): number
+	local data = profileData(player)
+	if data == nil or not nothingEarning(data) then
+		return 0
+	end
+	local need = floorCost(benchOf(data), nil, nil) - (data.Cash or 0)
+	if need <= 0 then
+		return 0
+	end
+	IncomeService.addCash(player, need, "floor_stipend", nil)
+	Mark.ok("stipend", `{need}`)
+	-- TODO(joel): placeholder copy for the stipend toast.
+	Remotes.Toast:FireClient(player, {
+		text = `The workshop spotted you {Format.abbrev(need)} {GameConfig.theme.currencyName} to get building again.`,
+		kind = "info",
+		seconds = 4,
+		sound = "notify",
+	})
+	IncomeService.pushState(player)
+	return need
 end
 
 -- Lifecycle ----------------------------------------------------------------------------------
@@ -624,6 +786,40 @@ function AssemblyService.Start()
 		task.spawn(onLoaded, player)
 	end)
 	Players.PlayerRemoving:Connect(onRemoving)
+	-- The slot name is already checked against the three legal values by the remote's schema.
+	Remotes.Assembly_Discard:OnServerEvent(function(player: Player, slot: string)
+		if not d.DataService.isLoaded(player) then
+			return
+		end
+		local refund, refusal = AssemblyService.discard(player, slot)
+		if refund == nil then
+			-- TODO(joel): placeholder copy for the two refusals.
+			Remotes.Toast:FireClient(player, {
+				text = if refusal == "reserve"
+					then "Finish a figure first! You need that part more than the refund."
+					else "Nothing is mounted there.",
+				kind = "warning",
+				seconds = 3,
+				sound = "error",
+			})
+		end
+	end)
+	-- Floor backstop, a few times a minute (see ensureFloor).
+	task.spawn(function()
+		while true do
+			task.wait(STIPEND_CHECK_SECONDS)
+			for _, player in Players:GetPlayers() do
+				if d.DataService.isLoaded(player) then
+					local okFloor, err = pcall(function()
+						AssemblyService.ensureFloor(player)
+					end)
+					if not okFloor then
+						d.Log.warn(TAG, "floor check failed", { err = tostring(err) })
+					end
+				end
+			end
+		end
+	end)
 	local built = 0
 	for _ in stands do
 		built += 1

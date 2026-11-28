@@ -1,7 +1,8 @@
 --!strict
 -- GameState: the profile template, the per-player runtime record every service shares, and the
 -- small helpers (item model builder, slot math) that would otherwise be duplicated. No Roblox
--- service connections here; it is data + pure helpers so services stay testable in isolation.
+-- service connections here; it is data + helpers so services stay testable in isolation. The
+-- model builder draws through FigureArt, which uses ChibiKit's loaded meshes when there are any.
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local StarterPlayer = game:GetService("StarterPlayer")
@@ -13,6 +14,7 @@ local Rarity = require(Shared.Rarity)
 
 local GameConfig = require(ReplicatedStorage.Game.Shared.GameConfig)
 local FigureCatalog = require(ReplicatedStorage.Game.Shared.FigureCatalog)
+local FigureArt = require(script.Parent.FigureArt)
 
 local GameState = {}
 
@@ -39,7 +41,7 @@ export type Profile = {
 	Slots: { [string]: OwnedItem }, -- "1".."16" string keys (ProfileStore rejects holes)
 	Pocket: { OwnedItem },
 	-- Parts mounted on the mannequin, keyed by slot name ("Head" | "Body" | "Legs"). Emptied
-	-- when the third part completes a figure. Survives rebirth, like the pocket.
+	-- when the third part completes a figure, and by a rebirth.
 	Workbench: { [string]: OwnedItem },
 	-- Perfect figures assembled, keyed by character: the collection index. Credited to the
 	-- assembler only; a stolen figure never adds an entry.
@@ -275,28 +277,23 @@ function GameState.netWorth(data: Profile): number
 	return total
 end
 
--- Greybox models -----------------------------------------------------------------------------
--- Colored primitives only, so `rojo build` needs no assets. A part is one chibi piece; a figure
--- is legs + body + oversized head on a round base, each piece in its own character's color so a
--- mashup reads at a glance. Real art replaces the three `piece*` builders and nothing else.
+-- Models ---------------------------------------------------------------------------------------
+-- Drawn by FigureArt: kit meshes when ChibiKit is loaded, primitives otherwise. A part is one chibi piece in its character's
+-- look; a figure is legs + body + oversized head on a round base, each piece in its own
+-- character's look, so a mashup reads at a glance.
 
-local EYE_COLOR = Color3.fromRGB(20, 20, 24)
 local BASE_COLOR = Color3.fromRGB(52, 46, 42)
 local TIER_COLOR: { [string]: Color3 } = {
 	Perfect = Color3.fromRGB(255, 201, 77),
 	Duo = Color3.fromRGB(196, 204, 214),
 }
 
-local HEAD_SIZE = 2.4
-local BODY_SIZE = Vector3.new(1.5, 1.4, 1.1)
-local LEGS_SIZE = Vector3.new(1.3, 1, 0.9)
+local HEAD_SIZE = FigureArt.HEAD
+local BODY_SIZE = FigureArt.BODY
+local LEGS_SIZE = FigureArt.LEGS
 local BASE_HEIGHT = 0.2
 -- Pad attachments sit this far above the pad surface (PlotService and SpawnService).
 local ATTACHMENT_HEIGHT = 1.2
-
-local function toColor(rgb: { number }): Color3
-	return Color3.fromRGB(rgb[1], rgb[2], rgb[3])
-end
 
 local function piece(name: string, size: Vector3, color: Color3, shape: Enum.PartType?): Part
 	local p = Instance.new("Part")
@@ -315,57 +312,24 @@ local function piece(name: string, size: Vector3, color: Color3, shape: Enum.Par
 	return p
 end
 
-local function pieceHead(model: Model, rgb: { number }, cframe: CFrame): Part
-	local color = toColor(rgb):Lerp(Color3.new(1, 1, 1), 0.25)
-	local head =
-		piece("Head", Vector3.new(HEAD_SIZE, HEAD_SIZE, HEAD_SIZE), color, Enum.PartType.Ball)
-	head.CFrame = cframe
-	head.Parent = model
-	for i, offset in { -0.45, 0.45 } do
-		local eye = piece(`Eye{i}`, Vector3.new(0.5, 0.5, 0.5), EYE_COLOR, Enum.PartType.Ball)
-		eye.CastShadow = false
-		eye.CFrame = cframe * CFrame.new(offset, 0.1, -HEAD_SIZE * 0.5 + 0.12)
-		eye.Parent = model
+-- Where a nameplate clears the top of `model`, measured up from its primary piece. Hats differ
+-- a lot in height (a witch hat against a bare head), so this is measured, not assumed.
+local function plateHeight(model: Model, primary: BasePart): number
+	local top = primary.Position.Y
+	for _, child in model:GetChildren() do
+		if child:IsA("BasePart") then
+			-- How far the piece's box reaches upward in the world, whatever its rotation (kit
+			-- meshes arrive rotated): each local axis contributes by how vertical it is.
+			local cf, size = child.CFrame, child.Size
+			local reach = (
+				math.abs(cf.XVector.Y) * size.X
+				+ math.abs(cf.YVector.Y) * size.Y
+				+ math.abs(cf.ZVector.Y) * size.Z
+			) / 2
+			top = math.max(top, child.Position.Y + reach)
+		end
 	end
-	-- Hair cap in the character's full color, so the head still reads by color.
-	local hair = piece(
-		"Hair",
-		Vector3.new(0.9, HEAD_SIZE * 0.94, HEAD_SIZE * 0.94),
-		toColor(rgb),
-		Enum.PartType.Cylinder
-	)
-	hair.CFrame = cframe * CFrame.new(0, HEAD_SIZE * 0.3, 0.12) * CFrame.Angles(0, 0, math.rad(90))
-	hair.Parent = model
-	return head
-end
-
-local function pieceBody(model: Model, rgb: { number }, cframe: CFrame): Part
-	local body = piece("Torso", BODY_SIZE, toColor(rgb))
-	body.CFrame = cframe
-	body.Parent = model
-	for i, side in { -1, 1 } do
-		local arm =
-			piece(`Arm{i}`, Vector3.new(0.4, 1, 0.5), toColor(rgb):Lerp(Color3.new(1, 1, 1), 0.25))
-		arm.CFrame = cframe * CFrame.new(side * (BODY_SIZE.X * 0.5 + 0.2), 0.05, 0)
-		arm.Parent = model
-	end
-	return body
-end
-
-local function pieceLegs(model: Model, rgb: { number }, cframe: CFrame): Part
-	local legs = piece("Legs", LEGS_SIZE, toColor(rgb):Lerp(Color3.new(0, 0, 0), 0.3))
-	legs.CFrame = cframe
-	legs.Parent = model
-	for i, side in { -1, 1 } do
-		local foot = piece(
-			`Foot{i}`,
-			Vector3.new(0.55, 0.3, 1.1),
-			toColor(rgb):Lerp(Color3.new(0, 0, 0), 0.5)
-		)
-		foot.CFrame = cframe * CFrame.new(side * 0.35, -LEGS_SIZE.Y * 0.5 + 0.15, -0.15)
-		foot.Parent = model
-	end
-	return legs
+	return top - primary.Position.Y + 0.9
 end
 
 local function mutationRing(model: Model, around: CFrame, radius: number, mutation: string)
@@ -386,27 +350,31 @@ local function mutationRing(model: Model, around: CFrame, radius: number, mutati
 end
 
 -- One belt/mannequin part. The primary piece is centered on the model pivot.
-local function buildPartModel(model: Model, def: Item, item: OwnedItem): Part
-	local primary: Part
+local function buildPartModel(model: Model, def: Item, item: OwnedItem): BasePart
+	local primary: BasePart
 	local bottom: number
+	local look = FigureArt.lookFor(def.character)
 	if def.shape == "head" then
-		primary = pieceHead(model, def.rgb, CFrame.identity)
+		primary = FigureArt.head(model, look, CFrame.identity)
 		bottom = HEAD_SIZE * 0.5
 	elseif def.shape == "legs" then
-		primary = pieceLegs(model, def.rgb, CFrame.identity)
+		primary = FigureArt.legs(model, look, CFrame.identity)
 		bottom = LEGS_SIZE.Y * 0.5
 	else
-		primary = pieceBody(model, def.rgb, CFrame.identity)
+		primary = FigureArt.body(model, look, CFrame.identity)
 		bottom = BODY_SIZE.Y * 0.5
 	end
+	-- The model pivots where it was built (the origin, upright), whatever frame the core piece
+	-- itself has: a kit mesh keeps the rotation its importer gave it.
+	primary.PivotOffset = primary.CFrame:Inverse()
+	model:SetAttribute("NameplateY", plateHeight(model, primary))
 	mutationRing(model, CFrame.new(0, -bottom + 0.1, 0), 1.7, item.mutation)
-	model:SetAttribute("NameplateY", bottom + 1.6)
 	return primary
 end
 
 -- A finished figure standing on its base. The pivot sits ATTACHMENT_HEIGHT above the underside
 -- of the base, so pivoting to a pad's ItemAttachment stands the figure on the pad.
-local function buildFigureModel(model: Model, def: Item, item: OwnedItem): Part?
+local function buildFigureModel(model: Model, def: Item, item: OwnedItem): BasePart?
 	local parts = FigureCatalog.parts(item.key)
 	if parts == nil then
 		return nil
@@ -422,24 +390,25 @@ local function buildFigureModel(model: Model, def: Item, item: OwnedItem): Part?
 		piece("Base", Vector3.new(BASE_HEIGHT, 3.4, 3.4), tierColor, Enum.PartType.Cylinder)
 	base.CFrame = at(BASE_HEIGHT * 0.5) * CFrame.Angles(0, 0, math.rad(90))
 	base.Parent = model
-	pieceLegs(model, parts.Legs.rgb, at(legsY))
-	local torso = pieceBody(model, parts.Body.rgb, at(bodyY))
-	pieceHead(model, parts.Head.rgb, at(headY))
+	FigureArt.legs(model, FigureArt.lookFor(parts.Legs.character), at(legsY))
+	local torso = FigureArt.body(model, FigureArt.lookFor(parts.Body.character), at(bodyY))
+	FigureArt.head(model, FigureArt.lookFor(parts.Head.character), at(headY))
+	model:SetAttribute("NameplateY", plateHeight(model, torso))
 	mutationRing(model, at(BASE_HEIGHT + 0.1), 2, item.mutation)
-	-- Model:PivotTo moves the pivot, so offset it from the torso center back to the origin.
-	torso.PivotOffset = CFrame.new(0, ATTACHMENT_HEIGHT - bodyY, 0)
-	model:SetAttribute("NameplateY", headY + HEAD_SIZE * 0.5 - bodyY + 0.9)
+	-- Model:PivotTo moves the pivot. Put it back at the build origin, upright, whatever frame
+	-- the torso piece has (a primitive torso is upright; a kit mesh may not be).
+	torso.PivotOffset = torso.CFrame:Inverse()
 	model:SetAttribute("Tier", def.tier or "")
 	return torso
 end
 
--- Greybox model for any owned item: a part, a finished figure, or (unknown key) a grey block.
+-- The model for any owned item: a part, a finished figure, or (unknown key) a grey block.
 function GameState.buildItemModel(item: OwnedItem): Model
 	local def = GameState.itemDef(item.key)
 	local model = Instance.new("Model")
 	model.Name = item.key
 
-	local primary: Part? = nil
+	local primary: BasePart? = nil
 	if def ~= nil and def.shape == "figure" then
 		primary = buildFigureModel(model, def, item)
 	elseif def ~= nil then
@@ -451,7 +420,7 @@ function GameState.buildItemModel(item: OwnedItem): Model
 		primary = fallback
 	end
 	-- Theft and buy prompts raycast against the primary piece.
-	local root = primary :: Part
+	local root = primary :: BasePart
 	root.CanQuery = true
 
 	model.PrimaryPart = root

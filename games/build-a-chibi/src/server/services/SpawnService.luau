@@ -63,6 +63,13 @@ local BELT_RADIUS = 14
 local PAD_SIZE = Vector3.new(4, 0.6, 4)
 local PAD_COLOR = Color3.fromRGB(70, 60, 52)
 local PAD_FULL = Color3.fromRGB(255, 138, 61)
+-- The dispenser: a hub at the plaza centre with one conveyor lane running out to each pad. Parts
+-- are placed on their pad by the server; BeltMotionController (client) slides each new part down
+-- its lane, so the motion is presentation only and the server keeps owning pad slots.
+local HUB_RADIUS = 4.5
+local LANE_WIDTH = 3.2
+local LANE_COLOR = Color3.fromRGB(44, 44, 50)
+local HUB_COLOR = Color3.fromRGB(86, 74, 64)
 
 local deps: Deps? = nil
 local belt: { BeltSlot } = {}
@@ -103,7 +110,11 @@ local function buildBelt()
 		pad:SetAttribute("Index", index)
 		local attachment = Instance.new("Attachment")
 		attachment.Name = "ItemAttachment"
-		attachment.Position = Vector3.new(0, PAD_SIZE.Y / 2 + 1.2, 0)
+		-- Parts look down local -Z. Turn each one to face outward from the hub, toward whoever
+		-- walks up to the pad (pads themselves are unrotated).
+		local rest = Vector3.new(0, PAD_SIZE.Y / 2 + 1.2, 0)
+		attachment.CFrame =
+			CFrame.lookAt(rest, rest + Vector3.new(math.cos(angle), 0, math.sin(angle)))
 		attachment.Parent = pad
 
 		local prompt = Instance.new("ProximityPrompt")
@@ -129,6 +140,41 @@ local function buildBelt()
 			price = 0,
 			spawnedAt = 0,
 		}
+	end
+	-- Hub and lanes (decor: no collisions, no queries, so they never block a walk or a prompt).
+	local hub = Instance.new("Part")
+	hub.Name = "Hub"
+	hub.Anchored = true
+	hub.CanCollide = false
+	hub.CanQuery = false
+	hub.CanTouch = false
+	hub.Shape = Enum.PartType.Cylinder
+	hub.Size = Vector3.new(1.6, HUB_RADIUS * 2, HUB_RADIUS * 2)
+	hub.CFrame = CFrame.new(0, 0.5 + 0.8, 0) * CFrame.Angles(0, 0, math.rad(90))
+	hub.Color = HUB_COLOR
+	hub.Material = Enum.Material.Metal
+	hub.Parent = folder
+	local laneLength = BELT_RADIUS - PAD_SIZE.X / 2 - HUB_RADIUS
+	for index = 1, count do
+		local angle = (index - 1) / count * math.pi * 2
+		local direction = Vector3.new(math.cos(angle), 0, math.sin(angle))
+		local mid = direction * (HUB_RADIUS + laneLength / 2)
+		local lane = Instance.new("Part")
+		lane.Name = `Lane{index}`
+		lane.Anchored = true
+		lane.CanCollide = false
+		lane.CanQuery = false
+		lane.CanTouch = false
+		lane.Size = Vector3.new(LANE_WIDTH, 0.16, laneLength)
+		-- Local -Z runs from the hub out to the pad.
+		lane.CFrame = CFrame.lookAt(
+			Vector3.new(mid.X, 0.5 + 0.08, mid.Z),
+			Vector3.new(mid.X, 0.5 + 0.08, mid.Z) + direction
+		)
+		lane.Color = LANE_COLOR
+		lane.Material = Enum.Material.DiamondPlate
+		lane:SetAttribute("Index", index)
+		lane.Parent = folder
 	end
 	-- Centre pillar with the restock sign.
 	local pillar = Instance.new("Part")
