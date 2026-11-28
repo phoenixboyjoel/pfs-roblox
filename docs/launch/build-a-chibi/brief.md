@@ -20,10 +20,11 @@ Table stakes:
     [x] verb+noun title (working)   [x] income/sec per unit on HUD   [x] plot slots expand via rebirth
     [x] 6-9 rarity tiers (7)        [x] mutation x traits stack      [x] <=5-min appointment timer
     [x] offline accrual             [ ] weekly fixed-day update plan [x] milestone codes (template WELCOME)
-    [x] group-join perk (template)  [x] server size 4-8 (6)          [ ] leaderstats visible
+    [x] group-join perk (template)  [x] server size 4-8 (6)          [x] leaderstats visible
 
-Leaderstats and the weekly plan are not done. Ticked items other than the title come from the
-template unchanged and have not been re-verified in Studio for this game.
+The weekly plan is not done. Leaderstats (Figures, Rebirths, Coins) were seen updating in
+Studio. Offline accrual, codes and the group perk come from the template unchanged and have not
+been re-verified in Studio for this game.
 
 THE differentiator (exactly one): **physical verb + threat.** Parts are physical objects you
 fetch and stack; nobody else in the "build a character" trend has a parts line. The threat is the
@@ -47,7 +48,8 @@ Not usable: anything containing "waifu" or "anime" (ADR-0003), and anything clos
 Anime Girl* / *Build An Anime Character* (Roblox bans metadata confusingly similar to another
 creator's).
 
-Thumbnail briefs (3-5, §5): not written. Day 3.
+Thumbnail briefs (3-5, §5): `thumbnail-briefs.md`, five briefs and an icon brief. No image
+exists and no competitor thumbnails were looked at.
 
 First 60 seconds script:
 
@@ -65,13 +67,15 @@ Economy table: per-part income and price reuse the template's 12-step ladder (1/
 times that. Mutation odds are core defaults. Rebirth ladder is the template's. Theft pays the
 thief the figure itself. None of this is tuned.
 
-Visual grammar: not chosen. Greybox only (colored primitives, each piece in its own character's
-color so a mashup reads at a glance). Art route for day 3: one shared chibi base in three pieces
-with identical joints, plus a hair mesh and outfit colors per character. Do not publish on
-greybox art.
+Visual grammar: palette and Lighting are the template's; no competitor references named. The
+characters are no longer grey boxes: `FigureArt.luau` builds all twelve from primitives (hair,
+hats, outfits, shoes, faces), about 28 parts a figure, with no uploaded assets. Whether that is
+good enough to publish, or meshes are needed, is Joel's call after seeing it.
 
-Fun-moment beats and juice budget: template beats only (rarity reveal, restock bell, theft,
-rebirth). The completion reveal and the moving belt are day 2.
+Fun-moment beats and juice budget: the template's beats (rarity reveal, restock bell, theft,
+rebirth) plus three new ones: parts ride a lane out of the dispenser, a tint on each mounted
+part, and a completion banner with a tier-colored burst (30 / 12 / 5 particles for Perfect /
+Duo / Mashup; at most 2 flashes a second). Every sound id is still 0, so all of it is silent.
 
 ## Stage 2, only after the T+7 d gate
 
