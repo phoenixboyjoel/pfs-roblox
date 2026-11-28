@@ -2,7 +2,7 @@
 # rbx_check.sh - the pre-commit / pre-publish gate for pfs-roblox (docs/ARCHITECTURE.md section 7).
 #
 # Order: tools -> stylua -> selene -> sourcemap + luau-lsp -> lune tests -> rojo build -> safety
-# gates -> mesh gate -> summary. Any FAIL makes the exit code non-zero.
+# gates -> mesh gate -> agent copies -> summary. Any FAIL makes the exit code non-zero.
 #
 # Usage (bash, Git Bash, WSL):
 #   bash scripts/rbx_check.sh                   # everything, all games except games/_*
@@ -12,7 +12,7 @@
 #   bash scripts/rbx_check.sh --fix             # stylua writes instead of --check
 #
 # Tools come from rokit (shims on PATH inside the repo) or from a PATH you export yourself.
-# The script never installs anything. Python 3.11+ is needed for the safety and mesh gates.
+# The script never installs anything. Python 3.11+ is needed for the safety, mesh and agent-copy gates.
 
 set -u
 set -o pipefail
@@ -295,7 +295,20 @@ else
 fi
 
 # ---------------------------------------------------------------------------------------------
-# i. summary
+# i. agent copies: AGENTS.md, .agents/skills and .codex/agents match their Claude originals
+# ---------------------------------------------------------------------------------------------
+if [ -n "$PY" ]; then
+	out="$($PY -I scripts/checks/agent_mirror.py 2>&1)"
+	rc=$?
+	echo "$out" | grep -v '^agent_mirror:' | head -n 60
+	summary="$(echo "$out" | grep '^agent_mirror:' | sed 's/^agent_mirror: //')"
+	if [ $rc -eq 0 ]; then record "agent copies" PASS "$summary"; else record "agent copies" FAIL "$summary"; fi
+else
+	record "agent copies" SKIP "python missing"
+fi
+
+# ---------------------------------------------------------------------------------------------
+# j. summary
 # ---------------------------------------------------------------------------------------------
 echo
 echo "== summary ($(( $(date +%s) - START_ALL ))s)"

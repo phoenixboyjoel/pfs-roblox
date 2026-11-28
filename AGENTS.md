@@ -124,3 +124,11 @@ Nothing else is sent unless it is a P0.
 Fix it, then append one dated line to `.agents/skills/pfs-roblox-studio/SKILL.md` under
 "Learned rules": `- YYYY-MM (<game>): <rule>, because <why>`. A failure that is not written down
 will happen again next week.
+
+## The Codex copy
+
+`AGENTS.md`, `.agents/skills/` and `.codex/agents/` are copies for Codex, generated from
+`CLAUDE.md`, the Claude skills and the Claude agents. `rbx_check` fails when a copy differs.
+Change the Claude original, then run `python scripts/checks/agent_mirror.py --fix`. A learned
+rule written into a Codex copy must be moved to the Claude original first, or the fix overwrites
+it. The tool limits on a Claude agent are not carried over: a Codex agent is not restricted.

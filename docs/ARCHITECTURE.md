@@ -183,7 +183,9 @@ items, prices, odds, timers.
 
 - `scripts/rbx_check` (bash + ps1): rojo sourcemap (`--absolute`) → selene → stylua --check → luau-lsp analyze
   (with `.luau/globalTypes.d.luau`) → lune tests → rojo build each game → safety greps (§4) →
-  reserved-name/path-length check → mesh triangle gate on `assets/` → exit non-zero on any failure.
+  reserved-name/path-length check → mesh triangle gate on `assets/` → agent copies
+  (`scripts/checks/agent_mirror.py`: `AGENTS.md`, `.agents/skills/` and `.codex/agents/` match
+  their Claude originals) → exit non-zero on any failure.
 - `scripts/rbx_cloud.py`: subcommands `publish --game <slug> --mode saved|published`,
   `settings --universe <id> --patch <json>`, `restart --universe <id>`, `smoke --universe <id>
   --place <id> --script <file>` (Luau Execution task, poll, print logs), `logs`. API key from env

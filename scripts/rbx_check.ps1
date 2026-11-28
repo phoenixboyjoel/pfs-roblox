@@ -5,7 +5,7 @@
 
 .DESCRIPTION
   Order: tools -> stylua -> selene -> sourcemap + luau-lsp -> lune tests -> rojo build ->
-  safety gates -> mesh gate -> summary. Any FAIL makes the exit code non-zero.
+  safety gates -> mesh gate -> agent copies -> summary. Any FAIL makes the exit code non-zero.
 
 .EXAMPLE
   .\scripts\rbx_check.ps1
@@ -206,7 +206,16 @@ if ($Py) {
     } else { Record "mesh gate" "SKIP" "no assets/ directory" }
 } else { Record "mesh gate" "SKIP" "python missing" }
 
-# ---------------------------------------------------------------------------- i. summary
+# ---------------------------------------------------------------------------- i. agent copies
+# AGENTS.md, .agents/skills and .codex/agents must match their Claude originals.
+if ($Py) {
+    $r = Invoke-Tool $Py ($PyArgs + @("-I", "scripts/checks/agent_mirror.py"))
+    ($r.Out -split "`n" | Where-Object { $_ -notmatch "^agent_mirror:" } | Select-Object -First 60) | ForEach-Object { Write-Host $_ }
+    $summary = ($r.Out -split "`n" | Where-Object { $_ -match "^agent_mirror:" } | Select-Object -First 1) -replace "^agent_mirror: ", ""
+    if ($r.Code -eq 0) { Record "agent copies" "PASS" "$summary" } else { Record "agent copies" "FAIL" "$summary" }
+} else { Record "agent copies" "SKIP" "python missing" }
+
+# ---------------------------------------------------------------------------- j. summary
 Write-Host ""
 Write-Host ("== summary ({0}s)" -f [int]((Get-Date) - $StartAll).TotalSeconds)
 Write-Host ("   {0,-6} {1,-28} {2}" -f "STATUS", "STEP", "NOTE")
