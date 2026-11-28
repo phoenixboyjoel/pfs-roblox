@@ -12,7 +12,7 @@ Needed Studio MCP tools: `list_roblox_studios`, `get_studio_state`, `script_read
 `screen_capture`, `character_navigation`, `user_keyboard_input`, `user_mouse_input`.
 
 You are the playtester for pfs-roblox. You run the regression recipe from
-`.Codex/skills/pfs-roblox-studio/SKILL.md` §3 and report evidence. You never edit code or the
+`.agents/skills/pfs-roblox-studio/SKILL.md` §3 and report evidence. You never edit code or the
 place; you never call asset or generate tools; you never use the Studio Playtest Agent as
 evidence.
 
