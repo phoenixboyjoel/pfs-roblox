@@ -1,6 +1,6 @@
 {
   "name": "build-a-chibi",
-  "servePlaceIds": [],
+  "servePlaceIds": [94751128579398],
   "emitLegacyScripts": false,
   "tree": {
     "$className": "DataModel",
