@@ -82,7 +82,9 @@ Roblox Script Sync is NOT used (its `.client.luau` means a different thing; data
   prices, odds, timers. Game-specific code goes in `games/<slug>/src/**`; core changes go in
   `packages/core` with a Lune test and a note in the commit body.
 - Run `bash scripts/rbx_check.sh` before every commit. Conventional Commits (`feat(core): …`,
-  `fix(template): …`, `chore(proto/<slug>): …`).
+  `fix(template): …`, `chore(proto/<slug>): …`). The pre-commit hook in `scripts/hooks` runs the
+  gate and stops a failing commit, in any clone where `git config core.hooksPath scripts/hooks`
+  has been run once. Never commit with `--no-verify`.
 - Phase 2 weekly recipe and launch package: `.agents/skills/trend-prototype/SKILL.md`.
 - Subagents: `luau-reviewer` reviews every diff against ARCHITECTURE §3/§4; `playtester` runs the
   Studio MCP regression. Use them; do not narrate "I delegated".

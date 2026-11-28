@@ -186,6 +186,9 @@ items, prices, odds, timers.
   reserved-name/path-length check → mesh triangle gate on `assets/` → agent copies
   (`scripts/checks/agent_mirror.py`: `AGENTS.md`, `.agents/skills/` and `.codex/agents/` match
   their Claude originals) → exit non-zero on any failure.
+- `scripts/hooks/pre-commit`: runs `rbx_check.sh` and stops the commit on FAIL. Git does not
+  version `.git/hooks`, so each clone turns it on once with
+  `git config core.hooksPath scripts/hooks`. It checks the files on disk, not only what is staged.
 - `scripts/rbx_cloud.py`: subcommands `publish --game <slug> --mode saved|published`,
   `settings --universe <id> --patch <json>`, `restart --universe <id>`, `smoke --universe <id>
   --place <id> --script <file>` (Luau Execution task, poll, print logs), `logs`. API key from env

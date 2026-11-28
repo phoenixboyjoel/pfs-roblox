@@ -7,7 +7,9 @@ inside the repo); on Windows use PowerShell, elsewhere bash / Git Bash / WSL. `p
 
 | Script | What it is | Needs |
 |---|---|---|
-| `rbx_check.sh` / `rbx_check.ps1` | the gate: lint, format, typecheck, tests, build, safety greps, mesh gate | rokit tools, Python |
+| `rbx_check.sh` / `rbx_check.ps1` | the gate: lint, format, typecheck, tests, build, safety greps, mesh gate, agent copies | rokit tools, Python |
+| `hooks/pre-commit` | runs the gate on every commit and stops a failing one; turn on once per clone with `git config core.hooksPath scripts/hooks` | bash, the gate's tools |
+| `checks/agent_mirror.py` | fails when the Codex copy (`AGENTS.md`, `.agents/skills/`, `.codex/agents/`) differs from the Claude original; `--fix` regenerates it | Python 3.11+ |
 | `checks/safety_gate.py` | the grep-based safety rules (ARCHITECTURE section 4) | Python |
 | `checks/mesh_gate.py` | triangle counts for OBJ/GLB/GLTF (FBX via Blender) | Python (Blender optional) |
 | `rbx_cloud.py` | Open Cloud: publish, settings, restart, smoke (Luau Execution), logs, assets upload, game-info | `ROBLOX_OPEN_CLOUD_KEY` |
