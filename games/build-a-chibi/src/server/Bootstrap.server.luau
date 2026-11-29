@@ -63,6 +63,7 @@ local SpawnService = require(Services.SpawnService)
 local LockService = require(Services.LockService)
 local TheftService = require(Services.TheftService)
 local RebirthService = require(Services.RebirthService)
+local SpinService = require(Services.SpinService)
 local ShopService = require(Services.ShopService)
 local CodesHook = require(Services.CodesHook)
 local AdminHooks = require(Services.AdminHooks)
@@ -186,6 +187,13 @@ local steps: { Step } = {
 			RebirthService.Init(deps :: any)
 		end,
 		start = RebirthService.Start,
+	},
+	{
+		name = "SpinService",
+		init = function()
+			SpinService.Init(deps :: any)
+		end,
+		start = SpinService.Start,
 	},
 	{
 		name = "LeaderstatsService",

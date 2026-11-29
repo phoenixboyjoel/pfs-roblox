@@ -22,6 +22,7 @@ local SpawnService = require(script.Parent.SpawnService)
 local AssemblyService = require(script.Parent.AssemblyService)
 local LockService = require(script.Parent.LockService)
 local RebirthService = require(script.Parent.RebirthService)
+local SpinService = require(script.Parent.SpinService)
 local TheftService = require(script.Parent.TheftService)
 
 local AdminHooks = {}
@@ -105,6 +106,9 @@ function AdminHooks.Init(dependencies: Deps)
 		SpawnService.spawnOne(args[1])
 		return `spawned{if args[1] then " " .. args[1] .. "+" else ""}`
 	end, "[minRarity]")
+	d.Admin.register("spinreset", function(player): string?
+		return if SpinService.reset(player) then "free spin ready" else "spin reset failed"
+	end, "")
 	d.Admin.register("rebirth", function(player): string?
 		return if RebirthService.grantFree(player, 1) then "rebirthed" else "rebirth failed"
 	end, "")

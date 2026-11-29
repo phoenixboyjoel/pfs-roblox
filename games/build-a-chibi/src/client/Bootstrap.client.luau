@@ -68,6 +68,7 @@ local order = {
 	"ToastController",
 	"HUDController",
 	"WorkbenchController",
+	"SpinMenuController",
 	"ShopController",
 	"LeaderboardController",
 	"SpawnRevealController",

@@ -67,6 +67,8 @@ export type Profile = {
 	TheftLog: { number }, -- os.time() of each time this player was robbed (pruned to 24 h)
 	LastStoleAt: number, -- when this player last stole (underdog forfeit window)
 	TempMult: number, -- admin multiplier (0 = none)
+	-- Daily spin wheel: when the next free spin is due (unix seconds) and banked spins.
+	Spin: { freeAt: number, spins: number },
 	[string]: any,
 }
 
@@ -98,6 +100,7 @@ GameState.PROFILE_TEMPLATE = {
 	TheftLog = {},
 	LastStoleAt = 0,
 	TempMult = 0,
+	Spin = { freeAt = 0, spins = 0 },
 }
 
 -- Runtime (non-persisted) record per player.

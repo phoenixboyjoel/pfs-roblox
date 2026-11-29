@@ -33,6 +33,8 @@ Remotes.names = {
 	"Lock",
 	"Assembly_Discard",
 	"Assembly_Event",
+	"Spin_Request",
+	"Spin_Notify",
 	"Shop_Prompt",
 	"Code_Redeem",
 	"Admin_Command",
@@ -75,6 +77,22 @@ Remotes.Lock = Net.defineEvent("Lock", {}, { rate = { count = 3, perSeconds = 5 
 Remotes.Assembly_Discard = Net.defineEvent("Assembly_Discard", {
 	Schema.enum({ "Head", "Body", "Legs" }),
 }, { rate = { count = 3, perSeconds = 5 } })
+
+-- Spin the daily wheel. The server decides everything; the reply says which slice to stop on.
+Remotes.Spin_Request = Net.defineFunction(
+	"Spin_Request",
+	{},
+	Schema.table({
+		ok = Schema.boolean(),
+		index = Schema.optional(Schema.integer({ min = 1, max = 16 })),
+		seconds = Schema.optional(Schema.number({ min = 0, max = 30 })),
+		reason = Schema.optional(Schema.string({ max = 120 })),
+	}),
+	{ rate = { count = 3, perSeconds = 5 }, timeout = 10 }
+)
+
+-- Server push: one line of text for the wheel's own toast.
+Remotes.Spin_Notify = Net.defineEvent("Spin_Notify", {}, { rate = { count = 1, perSeconds = 60 } })
 
 -- Ask the server to prompt a Robux purchase for catalog key.
 Remotes.Shop_Prompt = Net.defineEvent("Shop_Prompt", {

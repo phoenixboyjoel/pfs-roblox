@@ -26,6 +26,9 @@
       },
       "Remotes": {
         "$className": "Folder"
+      },
+      "SpinWheel": {
+        "$path": "vendor/bloxbase-spinwheel/spin-wheel.rbxmx"
       }
     },
     "ServerScriptService": {
@@ -154,6 +157,12 @@
       "$className": "TextChatService",
       "$properties": {
         "ChatVersion": "TextChatService"
+      }
+    },
+    "StarterGui": {
+      "$className": "StarterGui",
+      "SpinWheelGui": {
+        "$path": "vendor/bloxbase-spinwheel/spin-wheel-gui.rbxmx"
       }
     }
   }

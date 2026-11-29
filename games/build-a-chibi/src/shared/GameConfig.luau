@@ -130,6 +130,41 @@ GameConfig.assets = {
 	chibiKit = 135806297922225,
 }
 
+-- Daily spin wheel. The menu, buttons and wheel art are BloxBase's free Spin Wheel template,
+-- mounted from vendor/bloxbase-spinwheel (terms in assets/LICENSES.md); the server side is
+-- SpinService. The roll and the "PRIZE CHANCES" list both read `weight` from this table.
+-- No spins are sold: a free spin that pays Coins is not a paid random item. Before any Robux
+-- spin pack is added, re-read the paid-random-items rules (odds, PolicyService, restricted
+-- regions).
+-- TODO(joel): every coin amount, every weight and the 24 hours are placeholders.
+GameConfig.spin = {
+	freeSpinHours = 24,
+	spinSeconds = 5,
+	extraTurns = 5,
+	slices = 8, -- the wheel art has eight
+	-- Clockwise from the top. `art` picks the icon: coin | bag | star.
+	prizes = {
+		{ weight = 30, coins = 50, art = "coin" },
+		{ weight = 15, coins = 100, art = "coin" },
+		{ weight = 20, coins = 150, art = "coin" },
+		{ weight = 12, coins = 250, art = "coin" },
+		{ weight = 10, coins = 400, art = "coin" },
+		{ weight = 8, coins = 600, art = "bag" },
+		{ weight = 4, coins = 1500, art = "bag" },
+		{ weight = 1, coins = 5000, art = "star", jackpot = true },
+	} :: { { weight: number, coins: number, art: string?, jackpot: boolean? } },
+	-- Image ids from the BloxBase template (rows in assets/ledger.csv). Not ours: if one is
+	-- taken down the slice shows no icon; the wheel still works.
+	art = {
+		wheel = 108343190906180,
+		pointer = 17368169201,
+		button = 17368197534,
+		coin = 17368060122,
+		bag = 15402870039,
+		star = 17368097932,
+	},
+}
+
 GameConfig.figure = {
 	slots = FigureRules.SLOTS,
 	multipliers = Roster.multipliers,
