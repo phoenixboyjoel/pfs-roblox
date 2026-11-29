@@ -1,0 +1,12 @@
+[shell_environment_policy]
+inherit = "core"
+
+[shell_environment_policy.set]
+ROJO_PROJECT = "packages/core/default.project.json"
+
+[mcp_servers.Roblox_Studio]
+command = "cmd.exe"
+args = [
+    "/c",
+    'cd /d %LOCALAPPDATA%\Roblox && .\mcp.bat',
+]

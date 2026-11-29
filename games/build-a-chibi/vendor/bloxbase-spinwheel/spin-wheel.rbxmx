@@ -1,0 +1,1603 @@
+<roblox version="4">
+  <Item class="Folder" referent="0">
+    <Properties>
+      <string name="Name">SpinWheel</string>
+      <BinaryString name="AttributesSerialize"></BinaryString>
+      <SecurityCapabilities name="Capabilities">0</SecurityCapabilities>
+      <Content name="ExplorerIconContent">
+        <null>
+        </null>
+      </Content>
+      <Color3 name="IconTint">
+        <R>0</R>
+        <G>0</G>
+        <B>0</B>
+      </Color3>
+      <bool name="DefinesCapabilities">false</bool>
+      <BinaryString name="SerializedOverrides">
+      </BinaryString>
+      <int64 name="SourceAssetId">-1</int64>
+      <BinaryString name="Tags"></BinaryString>
+    </Properties>
+    <Item class="ModuleScript" referent="1">
+      <Properties>
+        <string name="Name">SpinConfig</string>
+        <BinaryString name="AttributesSerialize"></BinaryString>
+        <SecurityCapabilities name="Capabilities">0</SecurityCapabilities>
+        <ContentId name="LinkedSource">
+          <null>
+          </null>
+        </ContentId>
+        <bool name="DefinesCapabilities">false</bool>
+        <BinaryString name="SerializedOverrides">
+        </BinaryString>
+        <string name="Source"><![CDATA[-- PFS: replaced. The template's settings now come from GameConfig.spin through
+-- Game.Shared.SpinWheelConfig, so the wheel, the odds list and the server roll share one table.
+return require(game:GetService("ReplicatedStorage"):WaitForChild("Game"):WaitForChild("Shared"):WaitForChild("SpinWheelConfig"))
+]]></string>
+        <int64 name="SourceAssetId">-1</int64>
+        <BinaryString name="Tags"></BinaryString>
+      </Properties>
+    </Item>
+    <Item class="ModuleScript" referent="2">
+      <Properties>
+        <string name="Name">WheelMath</string>
+        <BinaryString name="AttributesSerialize"></BinaryString>
+        <SecurityCapabilities name="Capabilities">0</SecurityCapabilities>
+        <ContentId name="LinkedSource">
+          <null>
+          </null>
+        </ContentId>
+        <bool name="DefinesCapabilities">false</bool>
+        <BinaryString name="SerializedOverrides">
+        </BinaryString>
+        <string name="Source"><![CDATA[--[[
+	WheelMath - the angle math shared by the server and the client.
+	Slice i sits at angle (i - 1) * (360 / count), clockwise from the top.
+	Turning the wheel by minus that angle puts slice i under the pointer.
+]]
+local WheelMath = {}
+
+-- where the wheel should stop so slice `index` is under the pointer
+-- offset (-0.5 to 0.5) moves the stop a little inside the slice so it doesn't always land dead center
+function WheelMath.stopAngle(from, index, count, turns, offset)
+	local slice = 360 / count
+	local target = -(index - 1) * slice + (offset or 0) * slice * 0.7
+	return from + 360 * turns + ((target - from) % 360)
+end
+
+-- fast start, slow stop
+function WheelMath.ease(t)
+	return 1 - (1 - t) ^ 4
+end
+
+-- seconds a physical wheel rests on the prize before it starts idling again
+WheelMath.HOLD = 2.5
+
+-- the angle of a physical wheel at server time `now`, from the attributes the server sets on its stand:
+-- spinning to SpinTo, then resting for HOLD seconds, then turning slowly (idleSpeed degrees a second)
+function WheelMath.standAngle(stand, now, idleSpeed)
+	local from = stand:GetAttribute("SpinFrom") or 0
+	local to = stand:GetAttribute("SpinTo") or 0
+	local start = stand:GetAttribute("SpinStart") or 0
+	local seconds = stand:GetAttribute("SpinSeconds") or 0
+	local t = now - start
+	if seconds > 0 and t < seconds then
+		return from + (to - from) * WheelMath.ease(math.max(t, 0) / seconds)
+	end
+	local idle = math.max(0, t - seconds - WheelMath.HOLD)
+	return (to + idle * (idleSpeed or 0)) % 360
+end
+
+return WheelMath
+]]></string>
+        <int64 name="SourceAssetId">-1</int64>
+        <BinaryString name="Tags"></BinaryString>
+      </Properties>
+    </Item>
+    <Item class="ModuleScript" referent="3">
+      <Properties>
+        <string name="Name">WheelBuilder</string>
+        <BinaryString name="AttributesSerialize"></BinaryString>
+        <SecurityCapabilities name="Capabilities">0</SecurityCapabilities>
+        <ContentId name="LinkedSource">
+          <null>
+          </null>
+        </ContentId>
+        <bool name="DefinesCapabilities">false</bool>
+        <BinaryString name="SerializedOverrides">
+        </BinaryString>
+        <string name="Source"><![CDATA[--[[
+	WheelBuilder - builds the physical wheel: a studded grey rim with bulbs, the wheel face (the same art, icons and names as the GUI wheel, via
+	WheelFace) and a hub cap. You don't need to edit this - change SpinConfig.
+
+	center = CFrame of the middle of the wheel. Its LookVector points at the players (the front).
+]]
+local WheelFace = require(script.Parent:WaitForChild("WheelFace"))
+
+local WheelBuilder = {}
+
+local STUD_TEXTURE = "rbxassetid://6372755229" -- the same stud texture the maps use
+local RIM_COLOR = Color3.fromRGB(80, 82, 92)
+local HUB_COLOR = Color3.fromRGB(235, 45, 70)
+
+local function newPart(class, parent, color, name, material)
+	local p = Instance.new(class)
+	p.Name = name
+	p.Anchored = true
+	p.CanCollide = false
+	p.CanTouch = false
+	p.CanQuery = false
+	p.CastShadow = false
+	p.Material = material or Enum.Material.Plastic
+	p.TopSurface = Enum.SurfaceType.Smooth
+	p.BottomSurface = Enum.SurfaceType.Smooth
+	p.Color = color
+	p.Parent = parent
+	return p
+end
+
+-- the map's stud texture on one or more faces of a part
+function WheelBuilder.studs(part, faces, studsPerTile)
+	for _, face in faces do
+		local t = Instance.new("Texture")
+		t.Name = "Studs"
+		t.Texture = STUD_TEXTURE
+		t.Face = face
+		t.StudsPerTileU = studsPerTile or 4
+		t.StudsPerTileV = studsPerTile or 4
+		t.Color3 = Color3.new(0, 0, 0)
+		t.Transparency = 0.8
+		t.Parent = part
+	end
+end
+
+-- a flat part facing the players with a SurfaceGui on its front
+local function panel(parent, cframe, w, h, name, pixels)
+	local p = newPart("Part", parent, Color3.new(), name)
+	p.Transparency = 1
+	p.Size = Vector3.new(w, h, 0.05)
+	p.CFrame = cframe
+	local gui = Instance.new("SurfaceGui")
+	gui.Face = Enum.NormalId.Front
+	gui.SizingMode = Enum.SurfaceGuiSizingMode.FixedSize
+	gui.CanvasSize = Vector2.new(pixels, pixels * h / w)
+	gui.LightInfluence = 0
+	gui.ZIndexBehavior = Enum.ZIndexBehavior.Global
+	gui.Parent = p
+	return p, gui
+end
+
+-- cylinder lying flat against the wheel (its round faces point front/back)
+local function disc(parent, center, z, diameter, depth, color, name, material)
+	local c = newPart("Part", parent, color, name, material)
+	c.Shape = Enum.PartType.Cylinder
+	c.Size = Vector3.new(depth, diameter, diameter)
+	c.CFrame = center * CFrame.new(0, 0, z) * CFrame.Angles(0, math.rad(90), 0)
+	return c
+end
+
+function WheelBuilder.build(parent, center, radius, config)
+	local thick = 0.8
+	-- grey rim / back plate with the map's studs on the back
+	local back = disc(parent, center, 0, radius * 2 + 1, thick, RIM_COLOR, "Rim")
+	WheelBuilder.studs(back, { Enum.NormalId.Left, Enum.NormalId.Right }, 2)
+
+	-- the face (the GUI wheel's art on a SurfaceGui)
+	panel(parent, center * CFrame.new(0, 0, -(thick / 2 + 0.03)), radius * 2, radius * 2, "Face", 1024)
+	WheelFace.build(parent.Face.SurfaceGui, config, 1)
+
+	-- white bulbs on the rim between the slices
+	local n = #config.Prizes
+	for i = 1, n do
+		local deg = (i - 0.5) * 360 / n
+		local r = math.rad(deg)
+		local bulb = newPart("Part", parent, Color3.new(1, 1, 1), "Bulb", Enum.Material.SmoothPlastic)
+		bulb.Shape = Enum.PartType.Ball
+		bulb.Size = Vector3.one * 0.55
+		bulb.Position = center:PointToWorldSpace(Vector3.new(-math.sin(r) * (radius + 0.25), math.cos(r) * (radius + 0.25), -(thick / 2)))
+	end
+
+	-- hub cap with studs
+	local hub = disc(parent, center, -(thick / 2 + 0.25), radius * 0.36, 0.5, HUB_COLOR, "Hub")
+	WheelBuilder.studs(hub, { Enum.NormalId.Left, Enum.NormalId.Right }, 1)
+	return parent
+end
+
+-- the arrow at the top that shows which slice won (it doesn't turn)
+function WheelBuilder.buildPointer(parent, center, radius, config)
+	local model = Instance.new("Model")
+	model.Name = "Pointer"
+	local size = radius * 0.42
+	local p, gui = panel(model, center * CFrame.new(0, radius + size * 0.18, -1.1), size, size, "Arrow", 256)
+	local img = Instance.new("ImageLabel")
+	img.BackgroundTransparency = 1
+	img.Size = UDim2.fromScale(1, 1)
+	img.Image = config.PointerIcon
+	img.ScaleType = Enum.ScaleType.Fit
+	img.Parent = gui
+	-- same arrow on the back so it doesn't vanish from behind
+	local backGui = gui:Clone()
+	backGui.Face = Enum.NormalId.Back
+	backGui.Parent = p
+	model.Parent = parent
+	return model
+end
+
+return WheelBuilder
+]]></string>
+        <int64 name="SourceAssetId">-1</int64>
+        <BinaryString name="Tags"></BinaryString>
+      </Properties>
+    </Item>
+    <Item class="ModuleScript" referent="4">
+      <Properties>
+        <string name="Name">Kit</string>
+        <BinaryString name="AttributesSerialize"></BinaryString>
+        <SecurityCapabilities name="Capabilities">0</SecurityCapabilities>
+        <ContentId name="LinkedSource">
+          <null>
+          </null>
+        </ContentId>
+        <bool name="DefinesCapabilities">false</bool>
+        <BinaryString name="SerializedOverrides">
+        </BinaryString>
+        <string name="Source"><![CDATA[--[[
+	Kit - the UI kit's button and text, used by the spin wheel GUI and the
+	physical wheel's sign. Every button is a clone of the TemplateButton inside
+	this module (face, gradient border, 3D slab, glow) and every word is a
+	clone of its Title (font, gradient, navy outline).
+	Don't style labels by hand - call Kit.text / Kit.button.
+]]
+local Kit = {}
+
+local template = script:WaitForChild("TemplateButton")
+local STUD_TINT = 0.18
+
+function Kit.lift(root, by)
+	if root:IsA("GuiObject") then root.ZIndex += by end
+	for _, d in root:GetDescendants() do
+		if d:IsA("GuiObject") then d.ZIndex += by end
+	end
+end
+
+-- removes the square locks from a stretched button's layers
+local function unsquare(button)
+	local a = button.AbsoluteSize
+	if a.X < 1 or a.Y < 1 then return end
+	local ratio = a.X / a.Y
+	if ratio > 0.92 and ratio < 1.08 then return end
+	for _, d in button:GetDescendants() do
+		if d:IsA("UIAspectRatioConstraint") then d:Destroy() end
+	end
+end
+
+function Kit.dress(button)
+	for _, name in { "RotateIcon", "Icon" } do
+		local i = button:FindFirstChild(name)
+		if i and i:IsA("ImageLabel") then i.ScaleType = Enum.ScaleType.Fit end
+	end
+	local studs = button:FindFirstChild("Studs")
+	if studs then studs.Visible = false end
+	unsquare(button)
+	if not button:GetAttribute("__Dressed") then
+		button:SetAttribute("__Dressed", true)
+		button:GetPropertyChangedSignal("AbsoluteSize"):Connect(function() unsquare(button) end)
+	end
+end
+
+-- recolour a button: face, dark edge and glow all follow the colour
+function Kit.tint(button, face, edge)
+	button.BackgroundColor3 = face
+	local dark = edge or Color3.new(face.R * 0.35, face.G * 0.35, face.B * 0.35)
+	local double = button:FindFirstChild("Double")
+	if double then
+		double.BackgroundColor3 = dark
+		local stroke = double:FindFirstChildOfClass("UIStroke")
+		if stroke then stroke.Color = dark end
+	end
+	local shadow = button:FindFirstChild("Shadow")
+	if shadow and shadow:IsA("ImageLabel") then shadow.ImageColor3 = dark end
+	local studs = button:FindFirstChild("Studs")
+	if studs and studs:IsA("ImageLabel") then studs.ImageColor3 = face:Lerp(Color3.new(1, 1, 1), STUD_TINT) end
+	Kit.dress(button)
+end
+
+-- opts: parent, name, title, price, icon, face, edge, size, position, anchor, square, onClick
+function Kit.button(opts)
+	local b = template:Clone()
+	b:SetAttribute("__Dressed", nil)
+	b.Name = opts.name or "KitButton"
+	b.Visible = true
+	b.Active = true
+	if opts.size then b.Size = opts.size end
+	if opts.position then b.Position = opts.position end
+	if opts.anchor then b.AnchorPoint = opts.anchor end
+	if opts.layoutOrder then b.LayoutOrder = opts.layoutOrder end
+	if opts.square == false then
+		for _, c in b:GetChildren() do
+			if c:IsA("UIAspectRatioConstraint") then c:Destroy() end
+		end
+	end
+	local title = b:FindFirstChild("Title")
+	if title then
+		title.Text = opts.title or ""
+		title.Visible = opts.title ~= nil
+	end
+	local price = b:FindFirstChild("Price")
+	if price then
+		price.Text = opts.price or ""
+		price.Visible = opts.price ~= nil
+	end
+	local icon = b:FindFirstChild("RotateIcon")
+	if icon then
+		icon.Visible = opts.icon ~= nil
+		if opts.icon then icon.Image = opts.icon end
+	end
+	Kit.tint(b, opts.face or b.BackgroundColor3, opts.edge)
+	if opts.parent then b.Parent = opts.parent end
+	if opts.onClick then b.Activated:Connect(opts.onClick) end
+	return b
+end
+
+-- a word on screen in the house style. x/y/w/h are scale of the parent, centred
+function Kit.text(parent, name, text, x, y, w, h, z)
+	local t = template:WaitForChild("Title"):Clone()
+	t.Name = name
+	t.Text = text
+	t.AnchorPoint = Vector2.new(0.5, 0.5)
+	t.Position = UDim2.fromScale(x, y)
+	t.Size = UDim2.fromScale(w, h)
+	t.TextScaled = true
+	t.TextWrapped = true
+	t.Visible = true
+	local cap = t:FindFirstChildOfClass("UITextSizeConstraint")
+	if cap then cap.MaxTextSize = 64 end
+	t.Parent = parent
+	if z then Kit.lift(t, z - t.ZIndex) end
+	return t
+end
+
+-- "pop" a label: scale up then settle back
+function Kit.pop(label)
+	local scale = label:FindFirstChildOfClass("UIScale") or Instance.new("UIScale")
+	scale.Parent = label
+	scale.Scale = 1.35
+	game:GetService("TweenService"):Create(scale, TweenInfo.new(0.35, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 }):Play()
+end
+
+return Kit
+]]></string>
+        <int64 name="SourceAssetId">-1</int64>
+        <BinaryString name="Tags"></BinaryString>
+      </Properties>
+      <Item class="TextButton" referent="5">
+        <Properties>
+          <string name="Name">TemplateButton</string>
+          <bool name="Active">true</bool>
+          <Vector2 name="AnchorPoint">
+            <X>0.5</X>
+            <Y>0.5</Y>
+          </Vector2>
+          <BinaryString name="AttributesSerialize"></BinaryString>
+          <bool name="AutoButtonColor">true</bool>
+          <bool name="AutoLocalize">true</bool>
+          <token name="AutomaticSize">0</token>
+          <Color3 name="BackgroundColor3">
+            <R>0.14901961</R>
+            <G>0.29803923</G>
+            <B>0.54509807</B>
+          </Color3>
+          <float name="BackgroundTransparency">0.25</float>
+          <Color3 name="BorderColor3">
+            <R>0</R>
+            <G>0</G>
+            <B>0</B>
+          </Color3>
+          <token name="BorderMode">0</token>
+          <int name="BorderSizePixel">0</int>
+          <SecurityCapabilities name="Capabilities">0</SecurityCapabilities>
+          <bool name="ClipsDescendants">false</bool>
+          <bool name="Draggable">false</bool>
+          <Font name="FontFace">
+            <Family>
+              <url>rbxasset://fonts/families/LegacyArial.json</url>
+            </Family>
+            <Weight>400</Weight>
+            <Style>Normal</Style>
+            <CachedFaceId>
+              <url>rbxasset://fonts/Arimo-Regular.ttf</url>
+            </CachedFaceId>
+          </Font>
+          <Ref name="HoverHapticEffect">null</Ref>
+          <bool name="Interactable">true</bool>
+          <int name="LayoutOrder">3</int>
+          <float name="LineHeight">1</float>
+          <string name="LocalizationMatchIdentifier"></string>
+          <string name="LocalizationMatchedSourceText"></string>
+          <int name="MaxVisibleGraphemes">-1</int>
+          <bool name="Modal">false</bool>
+          <Ref name="NextSelectionDown">null</Ref>
+          <Ref name="NextSelectionLeft">null</Ref>
+          <Ref name="NextSelectionRight">null</Ref>
+          <Ref name="NextSelectionUp">null</Ref>
+          <string name="OpenTypeFeatures"></string>
+          <UDim2 name="Position">
+            <XS>0.5</XS>
+            <XO>0</XO>
+            <YS>0.5</YS>
+            <YO>0</YO>
+          </UDim2>
+          <Ref name="PressHapticEffect">null</Ref>
+          <bool name="RichText">false</bool>
+          <Ref name="RootLocalizationTable">null</Ref>
+          <float name="Rotation">0</float>
+          <bool name="DefinesCapabilities">false</bool>
+          <bool name="Selectable">false</bool>
+          <bool name="Selected">false</bool>
+          <token name="SelectionBehaviorDown">0</token>
+          <token name="SelectionBehaviorLeft">0</token>
+          <token name="SelectionBehaviorRight">0</token>
+          <token name="SelectionBehaviorUp">0</token>
+          <bool name="SelectionGroup">false</bool>
+          <Ref name="SelectionImageObject">null</Ref>
+          <int name="SelectionOrder">0</int>
+          <BinaryString name="SerializedOverrides">
+          </BinaryString>
+          <token name="Sink">1</token>
+          <UDim2 name="Size">
+            <XS>0.06912096</XS>
+            <XO>0</XO>
+            <YS>0.12957746</YS>
+            <YO>0</YO>
+          </UDim2>
+          <token name="SizeConstraint">0</token>
+          <int64 name="SourceAssetId">-1</int64>
+          <token name="Style">0</token>
+          <BinaryString name="Tags"></BinaryString>
+          <string name="Text"></string>
+          <Color3 name="TextColor3">
+            <R>0.10588236</R>
+            <G>0.16470589</G>
+            <B>0.20784315</B>
+          </Color3>
+          <token name="TextDirection">0</token>
+          <bool name="TextScaled">false</bool>
+          <float name="TextSize">8</float>
+          <Color3 name="TextStrokeColor3">
+            <R>0</R>
+            <G>0</G>
+            <B>0</B>
+          </Color3>
+          <float name="TextStrokeTransparency">1</float>
+          <float name="TextTransparency">0</float>
+          <token name="TextTruncate">0</token>
+          <bool name="TextWrapped">false</bool>
+          <token name="TextXAlignment">2</token>
+          <token name="TextYAlignment">1</token>
+          <bool name="Visible">false</bool>
+          <int name="ZIndex">5</int>
+        </Properties>
+        <Item class="UIAspectRatioConstraint" referent="6">
+          <Properties>
+            <string name="Name">UIAspectRatioConstraint</string>
+            <float name="AspectRatio">1</float>
+            <token name="AspectType">0</token>
+            <BinaryString name="AttributesSerialize"></BinaryString>
+            <SecurityCapabilities name="Capabilities">0</SecurityCapabilities>
+            <token name="DominantAxis">0</token>
+            <bool name="DefinesCapabilities">false</bool>
+            <BinaryString name="SerializedOverrides">
+            </BinaryString>
+            <int64 name="SourceAssetId">-1</int64>
+            <BinaryString name="Tags"></BinaryString>
+          </Properties>
+        </Item>
+        <Item class="TextLabel" referent="7">
+          <Properties>
+            <string name="Name">Title</string>
+            <bool name="Active">false</bool>
+            <Vector2 name="AnchorPoint">
+              <X>0.5</X>
+              <Y>0</Y>
+            </Vector2>
+            <BinaryString name="AttributesSerialize"></BinaryString>
+            <bool name="AutoLocalize">true</bool>
+            <token name="AutomaticSize">0</token>
+            <Color3 name="BackgroundColor3">
+              <R>1</R>
+              <G>1</G>
+              <B>1</B>
+            </Color3>
+            <float name="BackgroundTransparency">1</float>
+            <Color3 name="BorderColor3">
+              <R>0</R>
+              <G>0</G>
+              <B>0</B>
+            </Color3>
+            <token name="BorderMode">0</token>
+            <int name="BorderSizePixel">0</int>
+            <SecurityCapabilities name="Capabilities">0</SecurityCapabilities>
+            <bool name="ClipsDescendants">false</bool>
+            <bool name="Draggable">false</bool>
+            <Font name="FontFace">
+              <Family>
+                <url>rbxasset://fonts/families/GothamSSm.json</url>
+              </Family>
+              <Weight>900</Weight>
+              <Style>Normal</Style>
+            </Font>
+            <bool name="Interactable">true</bool>
+            <int name="LayoutOrder">0</int>
+            <float name="LineHeight">1</float>
+            <string name="LocalizationMatchIdentifier"></string>
+            <string name="LocalizationMatchedSourceText"></string>
+            <int name="MaxVisibleGraphemes">-1</int>
+            <Ref name="NextSelectionDown">null</Ref>
+            <Ref name="NextSelectionLeft">null</Ref>
+            <Ref name="NextSelectionRight">null</Ref>
+            <Ref name="NextSelectionUp">null</Ref>
+            <string name="OpenTypeFeatures"></string>
+            <UDim2 name="Position">
+              <XS>0.5</XS>
+              <XO>0</XO>
+              <YS>0.725</YS>
+              <YO>0</YO>
+            </UDim2>
+            <bool name="RichText">false</bool>
+            <Ref name="RootLocalizationTable">null</Ref>
+            <float name="Rotation">0</float>
+            <bool name="DefinesCapabilities">false</bool>
+            <bool name="Selectable">false</bool>
+            <token name="SelectionBehaviorDown">0</token>
+            <token name="SelectionBehaviorLeft">0</token>
+            <token name="SelectionBehaviorRight">0</token>
+            <token name="SelectionBehaviorUp">0</token>
+            <bool name="SelectionGroup">false</bool>
+            <Ref name="SelectionImageObject">null</Ref>
+            <int name="SelectionOrder">0</int>
+            <BinaryString name="SerializedOverrides">
+            </BinaryString>
+            <token name="Sink">0</token>
+            <UDim2 name="Size">
+              <XS>0.9</XS>
+              <XO>0</XO>
+              <YS>0.3</YS>
+              <YO>0</YO>
+            </UDim2>
+            <token name="SizeConstraint">0</token>
+            <int64 name="SourceAssetId">-1</int64>
+            <BinaryString name="Tags"></BinaryString>
+            <string name="Text">Upgrade</string>
+            <Color3 name="TextColor3">
+              <R>1</R>
+              <G>1</G>
+              <B>1</B>
+            </Color3>
+            <token name="TextDirection">0</token>
+            <bool name="TextScaled">true</bool>
+            <float name="TextSize">14</float>
+            <Color3 name="TextStrokeColor3">
+              <R>0</R>
+              <G>0</G>
+              <B>0</B>
+            </Color3>
+            <float name="TextStrokeTransparency">1</float>
+            <float name="TextTransparency">0</float>
+            <token name="TextTruncate">0</token>
+            <bool name="TextWrapped">true</bool>
+            <token name="TextXAlignment">2</token>
+            <token name="TextYAlignment">1</token>
+            <bool name="Visible">true</bool>
+            <int name="ZIndex">9</int>
+          </Properties>
+          <Item class="UITextSizeConstraint" referent="8">
+            <Properties>
+              <string name="Name">UITextSizeConstraint</string>
+              <BinaryString name="AttributesSerialize"></BinaryString>
+              <SecurityCapabilities name="Capabilities">0</SecurityCapabilities>
+              <int name="MaxTextSize">30</int>
+              <int name="MinTextSize">1</int>
+              <bool name="DefinesCapabilities">false</bool>
+              <BinaryString name="SerializedOverrides">
+              </BinaryString>
+              <int64 name="SourceAssetId">-1</int64>
+              <BinaryString name="Tags"></BinaryString>
+            </Properties>
+          </Item>
+          <Item class="UIGradient" referent="9">
+            <Properties>
+              <string name="Name">UIGradient</string>
+              <BinaryString name="AttributesSerialize"></BinaryString>
+              <SecurityCapabilities name="Capabilities">0</SecurityCapabilities>
+              <ColorSequence name="Color">0 1 1 1 0 1 0.8039216 0.93333334 1 0 </ColorSequence>
+              <bool name="Enabled">true</bool>
+              <Vector2 name="Offset">
+                <X>0</X>
+                <Y>0</Y>
+              </Vector2>
+              <float name="Rotation">90</float>
+              <bool name="DefinesCapabilities">false</bool>
+              <float name="Scale">1</float>
+              <BinaryString name="SerializedOverrides">
+              </BinaryString>
+              <int64 name="SourceAssetId">-1</int64>
+              <BinaryString name="Tags"></BinaryString>
+              <token name="TileMode">0</token>
+              <NumberSequence name="Transparency">0 0 0 1 0 0 </NumberSequence>
+              <token name="Type">0</token>
+            </Properties>
+          </Item>
+          <Item class="UIStroke" referent="10">
+            <Properties>
+              <string name="Name">UIStroke</string>
+              <token name="ApplyStrokeMode">0</token>
+              <BinaryString name="AttributesSerialize"></BinaryString>
+              <UDim name="BorderOffset">
+                <S>0</S>
+                <O>0</O>
+              </UDim>
+              <token name="BorderStrokePosition">0</token>
+              <SecurityCapabilities name="Capabilities">0</SecurityCapabilities>
+              <Color3 name="Color">
+                <R>0.05882353</R>
+                <G>0.06666667</G>
+                <B>0.2</B>
+              </Color3>
+              <bool name="Enabled">true</bool>
+              <token name="LineJoinMode">0</token>
+              <bool name="DefinesCapabilities">false</bool>
+              <BinaryString name="SerializedOverrides">
+              </BinaryString>
+              <int64 name="SourceAssetId">-1</int64>
+              <token name="StrokeSizingMode">0</token>
+              <BinaryString name="Tags"></BinaryString>
+              <float name="Thickness">3</float>
+              <float name="Transparency">0</float>
+              <int name="ZIndex">1</int>
+            </Properties>
+          </Item>
+        </Item>
+        <Item class="Frame" referent="11">
+          <Properties>
+            <string name="Name">Double</string>
+            <bool name="Active">false</bool>
+            <Vector2 name="AnchorPoint">
+              <X>0.5</X>
+              <Y>0.5</Y>
+            </Vector2>
+            <BinaryString name="AttributesSerialize"></BinaryString>
+            <bool name="AutoLocalize">true</bool>
+            <token name="AutomaticSize">0</token>
+            <Color3 name="BackgroundColor3">
+              <R>1</R>
+              <G>1</G>
+              <B>1</B>
+            </Color3>
+            <float name="BackgroundTransparency">1</float>
+            <Color3 name="BorderColor3">
+              <R>0</R>
+              <G>0</G>
+              <B>0</B>
+            </Color3>
+            <token name="BorderMode">0</token>
+            <int name="BorderSizePixel">0</int>
+            <SecurityCapabilities name="Capabilities">0</SecurityCapabilities>
+            <bool name="ClipsDescendants">false</bool>
+            <bool name="Draggable">false</bool>
+            <bool name="Interactable">true</bool>
+            <int name="LayoutOrder">0</int>
+            <Ref name="NextSelectionDown">null</Ref>
+            <Ref name="NextSelectionLeft">null</Ref>
+            <Ref name="NextSelectionRight">null</Ref>
+            <Ref name="NextSelectionUp">null</Ref>
+            <UDim2 name="Position">
+              <XS>0.5</XS>
+              <XO>0</XO>
+              <YS>0.52</YS>
+              <YO>0</YO>
+            </UDim2>
+            <Ref name="RootLocalizationTable">null</Ref>
+            <float name="Rotation">0</float>
+            <bool name="DefinesCapabilities">false</bool>
+            <bool name="Selectable">false</bool>
+            <token name="SelectionBehaviorDown">0</token>
+            <token name="SelectionBehaviorLeft">0</token>
+            <token name="SelectionBehaviorRight">0</token>
+            <token name="SelectionBehaviorUp">0</token>
+            <bool name="SelectionGroup">false</bool>
+            <Ref name="SelectionImageObject">null</Ref>
+            <int name="SelectionOrder">0</int>
+            <BinaryString name="SerializedOverrides">
+            </BinaryString>
+            <token name="Sink">0</token>
+            <UDim2 name="Size">
+              <XS>1</XS>
+              <XO>0</XO>
+              <YS>1</YS>
+              <YO>0</YO>
+            </UDim2>
+            <token name="SizeConstraint">0</token>
+            <int64 name="SourceAssetId">-1</int64>
+            <token name="Style">0</token>
+            <BinaryString name="Tags"></BinaryString>
+            <bool name="Visible">true</bool>
+            <int name="ZIndex">4</int>
+          </Properties>
+          <Item class="UIStroke" referent="12">
+            <Properties>
+              <string name="Name">UIStroke</string>
+              <token name="ApplyStrokeMode">0</token>
+              <BinaryString name="AttributesSerialize"></BinaryString>
+              <UDim name="BorderOffset">
+                <S>0</S>
+                <O>0</O>
+              </UDim>
+              <token name="BorderStrokePosition">0</token>
+              <SecurityCapabilities name="Capabilities">0</SecurityCapabilities>
+              <Color3 name="Color">
+                <R>0.29411766</R>
+                <G>0.29411766</G>
+                <B>0.29411766</B>
+              </Color3>
+              <bool name="Enabled">true</bool>
+              <token name="LineJoinMode">2</token>
+              <bool name="DefinesCapabilities">false</bool>
+              <BinaryString name="SerializedOverrides">
+              </BinaryString>
+              <int64 name="SourceAssetId">-1</int64>
+              <token name="StrokeSizingMode">0</token>
+              <BinaryString name="Tags"></BinaryString>
+              <float name="Thickness">4</float>
+              <float name="Transparency">0</float>
+              <int name="ZIndex">1</int>
+            </Properties>
+            <Item class="UIGradient" referent="13">
+              <Properties>
+                <string name="Name">UIGradient</string>
+                <BinaryString name="AttributesSerialize"></BinaryString>
+                <SecurityCapabilities name="Capabilities">0</SecurityCapabilities>
+                <ColorSequence name="Color">0 0 0.6666667 1 0 0.5 0 1 1 0 1 0 0.6666667 1 0 </ColorSequence>
+                <bool name="Enabled">true</bool>
+                <Vector2 name="Offset">
+                  <X>0</X>
+                  <Y>0</Y>
+                </Vector2>
+                <float name="Rotation">90</float>
+                <bool name="DefinesCapabilities">false</bool>
+                <float name="Scale">1</float>
+                <BinaryString name="SerializedOverrides">
+                </BinaryString>
+                <int64 name="SourceAssetId">-1</int64>
+                <BinaryString name="Tags"></BinaryString>
+                <token name="TileMode">0</token>
+                <NumberSequence name="Transparency">0 0 0 1 0 0 </NumberSequence>
+                <token name="Type">0</token>
+              </Properties>
+            </Item>
+          </Item>
+          <Item class="UIAspectRatioConstraint" referent="14">
+            <Properties>
+              <string name="Name">UIAspectRatioConstraint</string>
+              <float name="AspectRatio">1</float>
+              <token name="AspectType">0</token>
+              <BinaryString name="AttributesSerialize"></BinaryString>
+              <SecurityCapabilities name="Capabilities">0</SecurityCapabilities>
+              <token name="DominantAxis">0</token>
+              <bool name="DefinesCapabilities">false</bool>
+              <BinaryString name="SerializedOverrides">
+              </BinaryString>
+              <int64 name="SourceAssetId">-1</int64>
+              <BinaryString name="Tags"></BinaryString>
+            </Properties>
+          </Item>
+        </Item>
+        <Item class="ImageLabel" referent="15">
+          <Properties>
+            <string name="Name">Studs</string>
+            <bool name="Active">false</bool>
+            <Vector2 name="AnchorPoint">
+              <X>0.5</X>
+              <Y>0.5</Y>
+            </Vector2>
+            <BinaryString name="AttributesSerialize"></BinaryString>
+            <bool name="AutoLocalize">true</bool>
+            <token name="AutomaticSize">0</token>
+            <Color3 name="BackgroundColor3">
+              <R>1</R>
+              <G>1</G>
+              <B>1</B>
+            </Color3>
+            <float name="BackgroundTransparency">1</float>
+            <Color3 name="BorderColor3">
+              <R>0</R>
+              <G>0</G>
+              <B>0</B>
+            </Color3>
+            <token name="BorderMode">0</token>
+            <int name="BorderSizePixel">0</int>
+            <SecurityCapabilities name="Capabilities">0</SecurityCapabilities>
+            <bool name="ClipsDescendants">false</bool>
+            <bool name="Draggable">false</bool>
+            <Color3 name="ImageColor3">
+              <R>1</R>
+              <G>1</G>
+              <B>1</B>
+            </Color3>
+            <Content name="ImageContent">
+              <uri>rbxassetid://85697657610499</uri>
+            </Content>
+            <Vector2 name="ImageRectOffset">
+              <X>0</X>
+              <Y>0</Y>
+            </Vector2>
+            <Vector2 name="ImageRectSize">
+              <X>0</X>
+              <Y>0</Y>
+            </Vector2>
+            <float name="ImageTransparency">0</float>
+            <bool name="Interactable">true</bool>
+            <int name="LayoutOrder">0</int>
+            <Ref name="NextSelectionDown">null</Ref>
+            <Ref name="NextSelectionLeft">null</Ref>
+            <Ref name="NextSelectionRight">null</Ref>
+            <Ref name="NextSelectionUp">null</Ref>
+            <UDim2 name="Position">
+              <XS>0.5</XS>
+              <XO>0</XO>
+              <YS>0.5</YS>
+              <YO>0</YO>
+            </UDim2>
+            <token name="ResampleMode">0</token>
+            <Ref name="RootLocalizationTable">null</Ref>
+            <float name="Rotation">0</float>
+            <bool name="DefinesCapabilities">false</bool>
+            <token name="ScaleType">0</token>
+            <bool name="Selectable">false</bool>
+            <token name="SelectionBehaviorDown">0</token>
+            <token name="SelectionBehaviorLeft">0</token>
+            <token name="SelectionBehaviorRight">0</token>
+            <token name="SelectionBehaviorUp">0</token>
+            <bool name="SelectionGroup">false</bool>
+            <Ref name="SelectionImageObject">null</Ref>
+            <int name="SelectionOrder">0</int>
+            <BinaryString name="SerializedOverrides">
+            </BinaryString>
+            <token name="Sink">0</token>
+            <UDim2 name="Size">
+              <XS>0.9999999</XS>
+              <XO>0</XO>
+              <YS>1</YS>
+              <YO>0</YO>
+            </UDim2>
+            <token name="SizeConstraint">0</token>
+            <Rect2D name="SliceCenter">
+              <min>
+                <X>0</X>
+                <Y>0</Y>
+              </min>
+              <max>
+                <X>0</X>
+                <Y>0</Y>
+              </max>
+            </Rect2D>
+            <float name="SliceScale">1</float>
+            <int64 name="SourceAssetId">-1</int64>
+            <BinaryString name="Tags"></BinaryString>
+            <UDim2 name="TileSize">
+              <XS>1</XS>
+              <XO>0</XO>
+              <YS>1</YS>
+              <YO>0</YO>
+            </UDim2>
+            <bool name="Visible">true</bool>
+            <int name="ZIndex">7</int>
+          </Properties>
+          <Item class="UIAspectRatioConstraint" referent="16">
+            <Properties>
+              <string name="Name">UIAspectRatioConstraint</string>
+              <float name="AspectRatio">0.9999999</float>
+              <token name="AspectType">0</token>
+              <BinaryString name="AttributesSerialize"></BinaryString>
+              <SecurityCapabilities name="Capabilities">0</SecurityCapabilities>
+              <token name="DominantAxis">0</token>
+              <bool name="DefinesCapabilities">false</bool>
+              <BinaryString name="SerializedOverrides">
+              </BinaryString>
+              <int64 name="SourceAssetId">-1</int64>
+              <BinaryString name="Tags"></BinaryString>
+            </Properties>
+          </Item>
+        </Item>
+        <Item class="ImageLabel" referent="17">
+          <Properties>
+            <string name="Name">Shadow</string>
+            <bool name="Active">false</bool>
+            <Vector2 name="AnchorPoint">
+              <X>0.5</X>
+              <Y>0.5</Y>
+            </Vector2>
+            <BinaryString name="AttributesSerialize"></BinaryString>
+            <bool name="AutoLocalize">true</bool>
+            <token name="AutomaticSize">0</token>
+            <Color3 name="BackgroundColor3">
+              <R>1</R>
+              <G>1</G>
+              <B>1</B>
+            </Color3>
+            <float name="BackgroundTransparency">1</float>
+            <Color3 name="BorderColor3">
+              <R>0</R>
+              <G>0</G>
+              <B>0</B>
+            </Color3>
+            <token name="BorderMode">0</token>
+            <int name="BorderSizePixel">0</int>
+            <SecurityCapabilities name="Capabilities">0</SecurityCapabilities>
+            <bool name="ClipsDescendants">false</bool>
+            <bool name="Draggable">false</bool>
+            <Color3 name="ImageColor3">
+              <R>0</R>
+              <G>0.6666667</G>
+              <B>1</B>
+            </Color3>
+            <Content name="ImageContent">
+              <uri>rbxassetid://16756014301</uri>
+            </Content>
+            <Vector2 name="ImageRectOffset">
+              <X>0</X>
+              <Y>0</Y>
+            </Vector2>
+            <Vector2 name="ImageRectSize">
+              <X>0</X>
+              <Y>0</Y>
+            </Vector2>
+            <float name="ImageTransparency">0.8</float>
+            <bool name="Interactable">true</bool>
+            <int name="LayoutOrder">0</int>
+            <Ref name="NextSelectionDown">null</Ref>
+            <Ref name="NextSelectionLeft">null</Ref>
+            <Ref name="NextSelectionRight">null</Ref>
+            <Ref name="NextSelectionUp">null</Ref>
+            <UDim2 name="Position">
+              <XS>0.5</XS>
+              <XO>0</XO>
+              <YS>0.5</YS>
+              <YO>0</YO>
+            </UDim2>
+            <token name="ResampleMode">0</token>
+            <Ref name="RootLocalizationTable">null</Ref>
+            <float name="Rotation">0</float>
+            <bool name="DefinesCapabilities">false</bool>
+            <token name="ScaleType">0</token>
+            <bool name="Selectable">false</bool>
+            <token name="SelectionBehaviorDown">0</token>
+            <token name="SelectionBehaviorLeft">0</token>
+            <token name="SelectionBehaviorRight">0</token>
+            <token name="SelectionBehaviorUp">0</token>
+            <bool name="SelectionGroup">false</bool>
+            <Ref name="SelectionImageObject">null</Ref>
+            <int name="SelectionOrder">0</int>
+            <BinaryString name="SerializedOverrides">
+            </BinaryString>
+            <token name="Sink">0</token>
+            <UDim2 name="Size">
+              <XS>1</XS>
+              <XO>0</XO>
+              <YS>1</YS>
+              <YO>0</YO>
+            </UDim2>
+            <token name="SizeConstraint">0</token>
+            <Rect2D name="SliceCenter">
+              <min>
+                <X>0</X>
+                <Y>0</Y>
+              </min>
+              <max>
+                <X>0</X>
+                <Y>0</Y>
+              </max>
+            </Rect2D>
+            <float name="SliceScale">1</float>
+            <int64 name="SourceAssetId">-1</int64>
+            <BinaryString name="Tags"></BinaryString>
+            <UDim2 name="TileSize">
+              <XS>1</XS>
+              <XO>0</XO>
+              <YS>1</YS>
+              <YO>0</YO>
+            </UDim2>
+            <bool name="Visible">true</bool>
+            <int name="ZIndex">6</int>
+          </Properties>
+          <Item class="UIAspectRatioConstraint" referent="18">
+            <Properties>
+              <string name="Name">UIAspectRatioConstraint</string>
+              <float name="AspectRatio">1</float>
+              <token name="AspectType">0</token>
+              <BinaryString name="AttributesSerialize"></BinaryString>
+              <SecurityCapabilities name="Capabilities">0</SecurityCapabilities>
+              <token name="DominantAxis">0</token>
+              <bool name="DefinesCapabilities">false</bool>
+              <BinaryString name="SerializedOverrides">
+              </BinaryString>
+              <int64 name="SourceAssetId">-1</int64>
+              <BinaryString name="Tags"></BinaryString>
+            </Properties>
+          </Item>
+        </Item>
+        <Item class="ImageLabel" referent="19">
+          <Properties>
+            <string name="Name">RotateIcon</string>
+            <bool name="Active">false</bool>
+            <Vector2 name="AnchorPoint">
+              <X>0.5</X>
+              <Y>0.5</Y>
+            </Vector2>
+            <BinaryString name="AttributesSerialize"></BinaryString>
+            <bool name="AutoLocalize">true</bool>
+            <token name="AutomaticSize">0</token>
+            <Color3 name="BackgroundColor3">
+              <R>1</R>
+              <G>1</G>
+              <B>1</B>
+            </Color3>
+            <float name="BackgroundTransparency">1</float>
+            <Color3 name="BorderColor3">
+              <R>0</R>
+              <G>0</G>
+              <B>0</B>
+            </Color3>
+            <token name="BorderMode">0</token>
+            <int name="BorderSizePixel">0</int>
+            <SecurityCapabilities name="Capabilities">0</SecurityCapabilities>
+            <bool name="ClipsDescendants">false</bool>
+            <bool name="Draggable">false</bool>
+            <Color3 name="ImageColor3">
+              <R>1</R>
+              <G>1</G>
+              <B>1</B>
+            </Color3>
+            <Content name="ImageContent">
+              <uri>rbxassetid://117910110173046</uri>
+            </Content>
+            <Vector2 name="ImageRectOffset">
+              <X>0</X>
+              <Y>0</Y>
+            </Vector2>
+            <Vector2 name="ImageRectSize">
+              <X>0</X>
+              <Y>0</Y>
+            </Vector2>
+            <float name="ImageTransparency">0</float>
+            <bool name="Interactable">true</bool>
+            <int name="LayoutOrder">0</int>
+            <Ref name="NextSelectionDown">null</Ref>
+            <Ref name="NextSelectionLeft">null</Ref>
+            <Ref name="NextSelectionRight">null</Ref>
+            <Ref name="NextSelectionUp">null</Ref>
+            <UDim2 name="Position">
+              <XS>0.5</XS>
+              <XO>0</XO>
+              <YS>0.5</YS>
+              <YO>0</YO>
+            </UDim2>
+            <token name="ResampleMode">0</token>
+            <Ref name="RootLocalizationTable">null</Ref>
+            <float name="Rotation">0</float>
+            <bool name="DefinesCapabilities">false</bool>
+            <token name="ScaleType">0</token>
+            <bool name="Selectable">false</bool>
+            <token name="SelectionBehaviorDown">0</token>
+            <token name="SelectionBehaviorLeft">0</token>
+            <token name="SelectionBehaviorRight">0</token>
+            <token name="SelectionBehaviorUp">0</token>
+            <bool name="SelectionGroup">false</bool>
+            <Ref name="SelectionImageObject">null</Ref>
+            <int name="SelectionOrder">0</int>
+            <BinaryString name="SerializedOverrides">
+            </BinaryString>
+            <token name="Sink">0</token>
+            <UDim2 name="Size">
+              <XS>0.9444443</XS>
+              <XO>0</XO>
+              <YS>0.94444454</YS>
+              <YO>0</YO>
+            </UDim2>
+            <token name="SizeConstraint">0</token>
+            <Rect2D name="SliceCenter">
+              <min>
+                <X>0</X>
+                <Y>0</Y>
+              </min>
+              <max>
+                <X>0</X>
+                <Y>0</Y>
+              </max>
+            </Rect2D>
+            <float name="SliceScale">1</float>
+            <int64 name="SourceAssetId">-1</int64>
+            <BinaryString name="Tags"></BinaryString>
+            <UDim2 name="TileSize">
+              <XS>1</XS>
+              <XO>0</XO>
+              <YS>1</YS>
+              <YO>0</YO>
+            </UDim2>
+            <bool name="Visible">true</bool>
+            <int name="ZIndex">8</int>
+          </Properties>
+          <Item class="UIAspectRatioConstraint" referent="20">
+            <Properties>
+              <string name="Name">UIAspectRatioConstraint</string>
+              <float name="AspectRatio">0.99999976</float>
+              <token name="AspectType">0</token>
+              <BinaryString name="AttributesSerialize"></BinaryString>
+              <SecurityCapabilities name="Capabilities">0</SecurityCapabilities>
+              <token name="DominantAxis">0</token>
+              <bool name="DefinesCapabilities">false</bool>
+              <BinaryString name="SerializedOverrides">
+              </BinaryString>
+              <int64 name="SourceAssetId">-1</int64>
+              <BinaryString name="Tags"></BinaryString>
+            </Properties>
+          </Item>
+        </Item>
+        <Item class="UIStroke" referent="21">
+          <Properties>
+            <string name="Name">UIStroke</string>
+            <token name="ApplyStrokeMode">1</token>
+            <BinaryString name="AttributesSerialize"></BinaryString>
+            <UDim name="BorderOffset">
+              <S>0</S>
+              <O>0</O>
+            </UDim>
+            <token name="BorderStrokePosition">2</token>
+            <SecurityCapabilities name="Capabilities">0</SecurityCapabilities>
+            <Color3 name="Color">
+              <R>1</R>
+              <G>1</G>
+              <B>1</B>
+            </Color3>
+            <bool name="Enabled">true</bool>
+            <token name="LineJoinMode">2</token>
+            <bool name="DefinesCapabilities">false</bool>
+            <BinaryString name="SerializedOverrides">
+            </BinaryString>
+            <int64 name="SourceAssetId">-1</int64>
+            <token name="StrokeSizingMode">0</token>
+            <BinaryString name="Tags"></BinaryString>
+            <float name="Thickness">4</float>
+            <float name="Transparency">0</float>
+            <int name="ZIndex">1</int>
+          </Properties>
+          <Item class="UIGradient" referent="22">
+            <Properties>
+              <string name="Name">UIGradient</string>
+              <BinaryString name="AttributesSerialize"></BinaryString>
+              <SecurityCapabilities name="Capabilities">0</SecurityCapabilities>
+              <ColorSequence name="Color">0 0 0.6666667 1 0 0.5 0 1 1 0 1 0 0.6666667 1 0 </ColorSequence>
+              <bool name="Enabled">true</bool>
+              <Vector2 name="Offset">
+                <X>0</X>
+                <Y>0</Y>
+              </Vector2>
+              <float name="Rotation">90</float>
+              <bool name="DefinesCapabilities">false</bool>
+              <float name="Scale">1</float>
+              <BinaryString name="SerializedOverrides">
+              </BinaryString>
+              <int64 name="SourceAssetId">-1</int64>
+              <BinaryString name="Tags"></BinaryString>
+              <token name="TileMode">0</token>
+              <NumberSequence name="Transparency">0 0 0 1 0 0 </NumberSequence>
+              <token name="Type">0</token>
+            </Properties>
+          </Item>
+        </Item>
+        <Item class="UIStroke" referent="23">
+          <Properties>
+            <string name="Name">UIStroke</string>
+            <token name="ApplyStrokeMode">1</token>
+            <BinaryString name="AttributesSerialize"></BinaryString>
+            <UDim name="BorderOffset">
+              <S>0</S>
+              <O>0</O>
+            </UDim>
+            <token name="BorderStrokePosition">0</token>
+            <SecurityCapabilities name="Capabilities">0</SecurityCapabilities>
+            <Color3 name="Color">
+              <R>0.29411766</R>
+              <G>0.29411766</G>
+              <B>0.29411766</B>
+            </Color3>
+            <bool name="Enabled">true</bool>
+            <token name="LineJoinMode">2</token>
+            <bool name="DefinesCapabilities">false</bool>
+            <BinaryString name="SerializedOverrides">
+            </BinaryString>
+            <int64 name="SourceAssetId">-1</int64>
+            <token name="StrokeSizingMode">0</token>
+            <BinaryString name="Tags"></BinaryString>
+            <float name="Thickness">4</float>
+            <float name="Transparency">0</float>
+            <int name="ZIndex">1</int>
+          </Properties>
+          <Item class="UIGradient" referent="24">
+            <Properties>
+              <string name="Name">UIGradient</string>
+              <BinaryString name="AttributesSerialize"></BinaryString>
+              <SecurityCapabilities name="Capabilities">0</SecurityCapabilities>
+              <ColorSequence name="Color">0 0 0.6666667 1 0 0.5 0 1 1 0 1 0 0.6666667 1 0 </ColorSequence>
+              <bool name="Enabled">true</bool>
+              <Vector2 name="Offset">
+                <X>0</X>
+                <Y>0</Y>
+              </Vector2>
+              <float name="Rotation">90</float>
+              <bool name="DefinesCapabilities">false</bool>
+              <float name="Scale">1</float>
+              <BinaryString name="SerializedOverrides">
+              </BinaryString>
+              <int64 name="SourceAssetId">-1</int64>
+              <BinaryString name="Tags"></BinaryString>
+              <token name="TileMode">0</token>
+              <NumberSequence name="Transparency">0 0 0 1 0 0 </NumberSequence>
+              <token name="Type">0</token>
+            </Properties>
+          </Item>
+        </Item>
+        <Item class="TextLabel" referent="25">
+          <Properties>
+            <string name="Name">Price</string>
+            <bool name="Active">false</bool>
+            <Vector2 name="AnchorPoint">
+              <X>0.5</X>
+              <Y>0</Y>
+            </Vector2>
+            <BinaryString name="AttributesSerialize"></BinaryString>
+            <bool name="AutoLocalize">true</bool>
+            <token name="AutomaticSize">0</token>
+            <Color3 name="BackgroundColor3">
+              <R>1</R>
+              <G>1</G>
+              <B>1</B>
+            </Color3>
+            <float name="BackgroundTransparency">1</float>
+            <Color3 name="BorderColor3">
+              <R>0</R>
+              <G>0</G>
+              <B>0</B>
+            </Color3>
+            <token name="BorderMode">0</token>
+            <int name="BorderSizePixel">0</int>
+            <SecurityCapabilities name="Capabilities">0</SecurityCapabilities>
+            <bool name="ClipsDescendants">false</bool>
+            <bool name="Draggable">false</bool>
+            <Font name="FontFace">
+              <Family>
+                <url>rbxasset://fonts/families/GothamSSm.json</url>
+              </Family>
+              <Weight>900</Weight>
+              <Style>Normal</Style>
+            </Font>
+            <bool name="Interactable">true</bool>
+            <int name="LayoutOrder">0</int>
+            <float name="LineHeight">1</float>
+            <string name="LocalizationMatchIdentifier"></string>
+            <string name="LocalizationMatchedSourceText"></string>
+            <int name="MaxVisibleGraphemes">-1</int>
+            <Ref name="NextSelectionDown">null</Ref>
+            <Ref name="NextSelectionLeft">null</Ref>
+            <Ref name="NextSelectionRight">null</Ref>
+            <Ref name="NextSelectionUp">null</Ref>
+            <string name="OpenTypeFeatures"></string>
+            <UDim2 name="Position">
+              <XS>0.467</XS>
+              <XO>0</XO>
+              <YS>0.57</YS>
+              <YO>0</YO>
+            </UDim2>
+            <bool name="RichText">false</bool>
+            <Ref name="RootLocalizationTable">null</Ref>
+            <float name="Rotation">0</float>
+            <bool name="DefinesCapabilities">false</bool>
+            <bool name="Selectable">false</bool>
+            <token name="SelectionBehaviorDown">0</token>
+            <token name="SelectionBehaviorLeft">0</token>
+            <token name="SelectionBehaviorRight">0</token>
+            <token name="SelectionBehaviorUp">0</token>
+            <bool name="SelectionGroup">false</bool>
+            <Ref name="SelectionImageObject">null</Ref>
+            <int name="SelectionOrder">0</int>
+            <BinaryString name="SerializedOverrides">
+            </BinaryString>
+            <token name="Sink">0</token>
+            <UDim2 name="Size">
+              <XS>0.8999999</XS>
+              <XO>0</XO>
+              <YS>0.18043481</YS>
+              <YO>0</YO>
+            </UDim2>
+            <token name="SizeConstraint">0</token>
+            <int64 name="SourceAssetId">-1</int64>
+            <BinaryString name="Tags"></BinaryString>
+            <string name="Text">$100</string>
+            <Color3 name="TextColor3">
+              <R>1</R>
+              <G>1</G>
+              <B>0</B>
+            </Color3>
+            <token name="TextDirection">0</token>
+            <bool name="TextScaled">true</bool>
+            <float name="TextSize">14</float>
+            <Color3 name="TextStrokeColor3">
+              <R>0</R>
+              <G>0</G>
+              <B>0</B>
+            </Color3>
+            <float name="TextStrokeTransparency">1</float>
+            <float name="TextTransparency">0</float>
+            <token name="TextTruncate">0</token>
+            <bool name="TextWrapped">true</bool>
+            <token name="TextXAlignment">2</token>
+            <token name="TextYAlignment">1</token>
+            <bool name="Visible">true</bool>
+            <int name="ZIndex">9</int>
+          </Properties>
+          <Item class="UITextSizeConstraint" referent="26">
+            <Properties>
+              <string name="Name">UITextSizeConstraint</string>
+              <BinaryString name="AttributesSerialize"></BinaryString>
+              <SecurityCapabilities name="Capabilities">0</SecurityCapabilities>
+              <int name="MaxTextSize">30</int>
+              <int name="MinTextSize">1</int>
+              <bool name="DefinesCapabilities">false</bool>
+              <BinaryString name="SerializedOverrides">
+              </BinaryString>
+              <int64 name="SourceAssetId">-1</int64>
+              <BinaryString name="Tags"></BinaryString>
+            </Properties>
+          </Item>
+          <Item class="UIGradient" referent="27">
+            <Properties>
+              <string name="Name">UIGradient</string>
+              <BinaryString name="AttributesSerialize"></BinaryString>
+              <SecurityCapabilities name="Capabilities">0</SecurityCapabilities>
+              <ColorSequence name="Color">0 1 1 1 0 1 0.8039216 0.93333334 1 0 </ColorSequence>
+              <bool name="Enabled">true</bool>
+              <Vector2 name="Offset">
+                <X>0</X>
+                <Y>0</Y>
+              </Vector2>
+              <float name="Rotation">90</float>
+              <bool name="DefinesCapabilities">false</bool>
+              <float name="Scale">1</float>
+              <BinaryString name="SerializedOverrides">
+              </BinaryString>
+              <int64 name="SourceAssetId">-1</int64>
+              <BinaryString name="Tags"></BinaryString>
+              <token name="TileMode">0</token>
+              <NumberSequence name="Transparency">0 0 0 1 0 0 </NumberSequence>
+              <token name="Type">0</token>
+            </Properties>
+          </Item>
+          <Item class="UIStroke" referent="28">
+            <Properties>
+              <string name="Name">UIStroke</string>
+              <token name="ApplyStrokeMode">0</token>
+              <BinaryString name="AttributesSerialize"></BinaryString>
+              <UDim name="BorderOffset">
+                <S>0</S>
+                <O>0</O>
+              </UDim>
+              <token name="BorderStrokePosition">0</token>
+              <SecurityCapabilities name="Capabilities">0</SecurityCapabilities>
+              <Color3 name="Color">
+                <R>0.38823533</R>
+                <G>0.38823533</G>
+                <B>0</B>
+              </Color3>
+              <bool name="Enabled">true</bool>
+              <token name="LineJoinMode">0</token>
+              <bool name="DefinesCapabilities">false</bool>
+              <BinaryString name="SerializedOverrides">
+              </BinaryString>
+              <int64 name="SourceAssetId">-1</int64>
+              <token name="StrokeSizingMode">0</token>
+              <BinaryString name="Tags"></BinaryString>
+              <float name="Thickness">3</float>
+              <float name="Transparency">0</float>
+              <int name="ZIndex">1</int>
+            </Properties>
+          </Item>
+        </Item>
+      </Item>
+    </Item>
+    <Item class="ModuleScript" referent="29">
+      <Properties>
+        <string name="Name">Confetti</string>
+        <BinaryString name="AttributesSerialize"></BinaryString>
+        <SecurityCapabilities name="Capabilities">0</SecurityCapabilities>
+        <ContentId name="LinkedSource">
+          <null>
+          </null>
+        </ContentId>
+        <bool name="DefinesCapabilities">false</bool>
+        <BinaryString name="SerializedOverrides">
+        </BinaryString>
+        <string name="Source"><![CDATA[--!strict
+--[[
+	Confetti - a screen-wide confetti burst (client only).
+	Used when someone wins a big prize.
+
+		require(ReplicatedStorage.SpinWheel.Confetti).burst(60)
+--]]
+
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+
+local Confetti = {}
+
+local SPRITES = { "rbxassetid://72797518182951", "rbxassetid://124155378800874", "rbxassetid://106748958449783" }
+local COLORS = {
+	Color3.fromRGB(255, 77, 77), Color3.fromRGB(255, 214, 64), Color3.fromRGB(63, 191, 78),
+	Color3.fromRGB(58, 141, 255), Color3.fromRGB(157, 75, 255), Color3.fromRGB(255, 138, 212),
+}
+
+local layer: ScreenGui? = nil
+local function getLayer(): ScreenGui
+	if layer and layer.Parent then return layer end
+	local g = Instance.new("ScreenGui")
+	g.Name = "ConfettiLayer"
+	g.IgnoreGuiInset = true
+	g.ResetOnSpawn = false
+	g.DisplayOrder = 50
+	g.Parent = Players.LocalPlayer:WaitForChild("PlayerGui")
+	layer = g
+	return g
+end
+
+function Confetti.burst(count: number?)
+	local gui = getLayer()
+	local vw = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize.X or 1280
+	for _ = 1, count or 50 do
+		task.delay(math.random() * 0.6, function()
+			local piece = Instance.new("ImageLabel")
+			local size = math.random(12, 22)
+			piece.BackgroundTransparency = 1
+			piece.Image = SPRITES[math.random(#SPRITES)]
+			piece.ImageColor3 = COLORS[math.random(#COLORS)]
+			piece.Size = UDim2.new(0, size, 0, size)
+			piece.Position = UDim2.new(0, math.random(0, vw), 0, -24)
+			piece.Rotation = math.random(0, 360)
+			piece.Parent = gui
+			local fall = 1.6 + math.random() * 1.2
+			TweenService:Create(piece, TweenInfo.new(fall, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
+				Position = UDim2.new(0, piece.Position.X.Offset + math.random(-80, 80), 1, 30),
+				Rotation = piece.Rotation + math.random(180, 540),
+			}):Play()
+			task.delay(fall, function() piece:Destroy() end)
+		end)
+	end
+end
+
+return Confetti
+]]></string>
+        <int64 name="SourceAssetId">-1</int64>
+        <BinaryString name="Tags"></BinaryString>
+      </Properties>
+    </Item>
+    <Item class="ModuleScript" referent="30">
+      <Properties>
+        <string name="Name">WheelFace</string>
+        <BinaryString name="AttributesSerialize"></BinaryString>
+        <SecurityCapabilities name="Capabilities">0</SecurityCapabilities>
+        <ContentId name="LinkedSource">
+          <null>
+          </null>
+        </ContentId>
+        <bool name="DefinesCapabilities">false</bool>
+        <BinaryString name="SerializedOverrides">
+        </BinaryString>
+        <string name="Source"><![CDATA[--[[
+	WheelFace - draws the wheel (art, stud plate, prize icons and names) into a
+	square GuiObject or a SurfaceGui. The GUI wheel and the physical wheels both
+	use it, so they always look the same. Slice i sits at (i-1) * 360/8
+	degrees clockwise from the top.
+]]
+local Kit = require(script.Parent:WaitForChild("Kit"))
+
+local WheelFace = {}
+
+-- the colour of each slice in the wheel art, clockwise from the top
+WheelFace.SliceColors = {
+	Color3.fromRGB(40, 150, 255), Color3.fromRGB(60, 215, 80), Color3.fromRGB(45, 100, 250), Color3.fromRGB(255, 160, 30),
+	Color3.fromRGB(240, 45, 95), Color3.fromRGB(35, 200, 120), Color3.fromRGB(150, 60, 230), Color3.fromRGB(240, 70, 200),
+}
+
+local STUDS = "rbxassetid://85697657610499"
+
+-- returns the Frame that holds the whole face (rotate it to spin a GUI wheel)
+function WheelFace.build(parent, config, z)
+	z = z or 1
+	local prizes = config.Prizes
+	if #prizes ~= 8 then
+		warn("[SpinWheel] the wheel art has 8 slices but SpinConfig.Prizes has " .. #prizes .. ". Use 8 prizes.")
+	end
+	local n = #prizes
+	local seg = 360 / n
+
+	local root = Instance.new("Frame")
+	root.Name = "Face"
+	root.BackgroundTransparency = 1
+	root.AnchorPoint = Vector2.new(0.5, 0.5)
+	root.Position = UDim2.fromScale(0.5, 0.5)
+	root.Size = UDim2.fromScale(1, 1)
+	root.ZIndex = z
+	root.Parent = parent
+
+	-- the art's slice 1 spans 0..45 degrees; turn it back half a slice so slice 1 is centred on the top
+	local art = Instance.new("ImageLabel")
+	art.Name = "Art"
+	art.BackgroundTransparency = 1
+	art.Image = config.WheelImage
+	art.Size = UDim2.fromScale(1, 1)
+	art.AnchorPoint = Vector2.new(0.5, 0.5)
+	art.Position = UDim2.fromScale(0.5, 0.5)
+	art.Rotation = -seg / 2
+	art.ZIndex = z
+	art.Parent = root
+
+	-- the kit's stud plate over the disc, clipped round
+	local studs = Instance.new("ImageLabel")
+	studs.Name = "Studs"
+	studs.BackgroundTransparency = 1
+	studs.Image = STUDS
+	studs.ScaleType = Enum.ScaleType.Tile
+	studs.TileSize = UDim2.fromScale(0.1, 0.1)
+	studs.ImageTransparency = 0.72
+	studs.AnchorPoint = Vector2.new(0.5, 0.5)
+	studs.Position = UDim2.fromScale(0.5, 0.5)
+	studs.Size = UDim2.fromScale(0.94, 0.94)
+	studs.ZIndex = z + 1
+	local round = Instance.new("UICorner")
+	round.CornerRadius = UDim.new(0.5, 0)
+	round.Parent = studs
+	studs.Parent = root
+
+	for i, prize in prizes do
+		local deg = (i - 1) * seg
+		local a = math.rad(deg)
+		local function at(r)
+			return 0.5 + r * math.sin(a), 0.5 - r * math.cos(a)
+		end
+		if prize.icon then
+			local ix, iy = at(0.25)
+			local icon = Instance.new("ImageLabel")
+			icon.Name = "Icon" .. i
+			icon.BackgroundTransparency = 1
+			icon.Image = prize.icon
+			icon.ScaleType = Enum.ScaleType.Fit
+			icon.AnchorPoint = Vector2.new(0.5, 0.5)
+			icon.Position = UDim2.fromScale(ix, iy)
+			icon.Size = UDim2.fromScale(0.15, 0.15)
+			icon.Rotation = deg
+			icon.ZIndex = z + 2
+			icon.Parent = root
+		end
+		local lx, ly = at(0.385)
+		local label = Kit.text(root, "Label" .. i, prize.label, lx, ly, 0.27, 0.075, z + 3)
+		label.Rotation = deg
+	end
+	return root
+end
+
+return WheelFace
+]]></string>
+        <int64 name="SourceAssetId">-1</int64>
+        <BinaryString name="Tags"></BinaryString>
+      </Properties>
+    </Item>
+  </Item>
+</roblox>

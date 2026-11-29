@@ -52,3 +52,15 @@ asset_id,asset_type,name,source,license,source_url_or_pack,generation_prompt_or_
 
 A ledger row is also the evidence we hand Rights Manager or a court if an asset is challenged,
 so dates and sources must be exact.
+
+## Third-party kits under evaluation (NOT allowed sources yet)
+
+Terms as read on the seller's own page on 2026-11-28. Nothing below has been downloaded, opened or
+vetted. A kit moves into the table above only after its files have been read (every script) and
+Joel has agreed to its terms. Re-read the page before relying on a quote: sellers edit them.
+
+| Kit | Where | Price | Terms, quoted | Open question |
+|---|---|---|---|---|
+| BloxBase Spin Wheel, **IN USE since 2026-11-28** in `games/build-a-chibi/vendor/bloxbase-spinwheel` (scripts read by hand; our server; no spin packs) (`.rbxl` template; menu wheel, in-world wheel, 8 prizes and odds in one config, delivered through Whop) | https://bloxbase.net/shop | Free | "Once you buy a template, you can customize it and publish it as your own game." / "You can publish games built from it, but you can't resell or redistribute the template files." | Operator is "Adam (@adamdoesroblox)" per the Whop page; no terms page beyond this FAQ; refund, credit and project count unstated. Free-daily-spin plus Robux spin packs is a paid random item: odds disclosure and the PolicyService gate apply. |
+| Zxgly FREE Cartoony Roblox UI Pack V2 (13 menus built from Frames, HUD, typed menu manager, open/close/hover sounds; no gameplay logic) | https://zxgly.itch.io/free-cartoony-roblox-ui-pack | Free | Permitted: "Use the UI Pack assets seamlessly inside your commercial projects." Prohibited: "Claim original ownership, credit, or structural authorship of this UI Pack." / "Modify, repackage, or resell any elements (including basic palette swaps/recolors)." / "Re-upload, host alternative mirrors, or independently redistribute these files as standalone asset packs." | The page also calls the pack "Highly Customizable & Modifiable", which contradicts the ban on modifying and recolouring. Until the author clarifies, treat recolouring inside our own game as NOT permitted. |
+| LihFolk Asset Pack v2.5.0 (models, materials, skies, R15 animations, VFX; 1.3 GB) | https://github.com/lihfolk-cy/v2-vault/releases | Free | May "use them, and modify them, in your own Roblox experiences and other games, including commercial and paid ones" and upload them "as **private** assets"; may not "sell, sublicense or redistribute the assets themselves". | Read from `LICENSE.md` on the default branch; the zip's own licence file is unread. Private-asset wording matters for anything shared across groups. |

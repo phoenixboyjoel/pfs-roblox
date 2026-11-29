@@ -1,0 +1,169 @@
+{
+  "name": "build-a-chibi",
+  "servePlaceIds": [94751128579398],
+  "emitLegacyScripts": false,
+  "tree": {
+    "$className": "DataModel",
+    "ReplicatedStorage": {
+      "$className": "ReplicatedStorage",
+      "PFS": {
+        "$className": "Folder",
+        "Shared": {
+          "$path": "../../packages/core/src/shared"
+        },
+        "Client": {
+          "$path": "../../packages/core/src/client"
+        },
+        "UI": {
+          "$path": "../../packages/ui/src"
+        }
+      },
+      "Game": {
+        "$className": "Folder",
+        "Shared": {
+          "$path": "src/shared"
+        }
+      },
+      "Remotes": {
+        "$className": "Folder"
+      },
+      "SpinWheel": {
+        "$path": "vendor/bloxbase-spinwheel/spin-wheel.rbxmx"
+      }
+    },
+    "ServerScriptService": {
+      "$className": "ServerScriptService",
+      "PFS": {
+        "$className": "Folder",
+        "Server": {
+          "$path": "../../packages/core/src/server"
+        }
+      },
+      "Game": {
+        "$path": "src/server"
+      }
+    },
+    "StarterPlayer": {
+      "$className": "StarterPlayer",
+      "$properties": {
+        "GameSettingsAvatar": "R15",
+        "CharacterWalkSpeed": 16,
+        "CharacterJumpPower": 50,
+        "EnableMouseLockOption": false,
+        "UserEmotesEnabled": true
+      },
+      "StarterPlayerScripts": {
+        "$className": "StarterPlayerScripts",
+        "Game": {
+          "$path": "src/client"
+        }
+      }
+    },
+    "Workspace": {
+      "$className": "Workspace",
+      "$properties": {
+        "FilteringEnabled": true
+      },
+      "Map": {
+        "$path": "src/workspace"
+      }
+    },
+    "Lighting": {
+      "$className": "Lighting",
+      "$properties": {
+        "Technology": "ShadowMap",
+        "ClockTime": 14,
+        "Brightness": 2.4,
+        "Ambient": [
+          0.36,
+          0.32,
+          0.3
+        ],
+        "OutdoorAmbient": [
+          0.52,
+          0.47,
+          0.42
+        ],
+        "EnvironmentDiffuseScale": 0.45,
+        "EnvironmentSpecularScale": 0.45,
+        "GlobalShadows": true,
+        "ShadowSoftness": 0.35,
+        "ExposureCompensation": 0.15,
+        "FogStart": 180,
+        "FogEnd": 700,
+        "FogColor": [
+          0.88,
+          0.8,
+          0.7
+        ]
+      },
+      "Atmosphere": {
+        "$className": "Atmosphere",
+        "$properties": {
+          "Density": 0.32,
+          "Offset": 0.25,
+          "Color": [
+            0.78,
+            0.7,
+            0.62
+          ],
+          "Decay": [
+            0.95,
+            0.75,
+            0.55
+          ],
+          "Glare": 0.2,
+          "Haze": 1.2
+        }
+      },
+      "Bloom": {
+        "$className": "BloomEffect",
+        "$properties": {
+          "Intensity": 0.25,
+          "Size": 20,
+          "Threshold": 1.4
+        }
+      },
+      "Grade": {
+        "$className": "ColorCorrectionEffect",
+        "$properties": {
+          "Saturation": 0.12,
+          "Contrast": 0.06,
+          "TintColor": [
+            1,
+            0.97,
+            0.92
+          ]
+        }
+      }
+    },
+    "SoundService": {
+      "$className": "SoundService",
+      "$properties": {
+        "RespectFilteringEnabled": true,
+        "AmbientReverb": "NoReverb"
+      }
+    },
+    "Players": {
+      "$className": "Players",
+      "$properties": {
+        "MaxPlayers": 6,
+        "PreferredPlayers": 6,
+        "RespawnTime": 3,
+        "CharacterAutoLoads": true
+      }
+    },
+    "TextChatService": {
+      "$className": "TextChatService",
+      "$properties": {
+        "ChatVersion": "TextChatService"
+      }
+    },
+    "StarterGui": {
+      "$className": "StarterGui",
+      "SpinWheelGui": {
+        "$path": "vendor/bloxbase-spinwheel/spin-wheel-gui.rbxmx"
+      }
+    }
+  }
+}

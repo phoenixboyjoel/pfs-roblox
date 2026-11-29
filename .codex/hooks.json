@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash -c 'cd \"${CLAUDE_PROJECT_DIR:-.}\" 2>/dev/null; in=$(cat); if command -v jq >/dev/null 2>&1; then f=$(printf %s \"$in\" | jq -r \".tool_input.file_path // empty\"); else f=$(printf %s \"$in\" | sed -n \"s/.*\\\"file_path\\\"[[:space:]]*:[[:space:]]*\\\"\\([^\\\"]*\\)\\\".*/\\1/p\" | head -n1); fi; f=${f//\\\\\\\\//}; f=${f//\\\\//}; case \"$f\" in *.luau) ;; *) exit 0;; esac; [ -f \"$f\" ] || exit 0; rc=0; if command -v stylua >/dev/null 2>&1; then stylua \"$f\" >&2 || rc=2; fi; case \"$f\" in */tests/*|*/scripts/*|*/vendor/*) exit $rc;; esac; if command -v selene >/dev/null 2>&1; then selene --no-summary \"$f\" >&2 || rc=2; fi; exit $rc'",
+            "timeout": 60
+          }
+        ]
+      }
+    ]
+  }
+}

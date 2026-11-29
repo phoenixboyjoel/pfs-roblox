@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# pre-commit - runs the pfs-roblox gate (scripts/rbx_check.sh) and stops the commit when it fails.
+#
+# Git does not version .git/hooks, so this lives in the repo and each clone turns it on once:
+#
+#     git config core.hooksPath scripts/hooks
+#
+# What it does not do:
+#   - It checks the files on disk, not only what is staged. A fix you have not staged can make
+#     the gate pass for a commit that does not contain it; the hook says so when that is possible.
+#   - It does not run on `git commit --no-verify`, on rebase picks, or on a clone that never ran
+#     the line above.
+set -u
+
+ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 1
+cd "$ROOT" || exit 1
+
+# rokit's shims live here; a commit started from a GUI may not have them on PATH.
+if [ -d "$HOME/.rokit/bin" ]; then
+	PATH="$HOME/.rokit/bin:$PATH"
+	export PATH
+fi
+
+if ! git diff --quiet 2>/dev/null; then
+	echo "pre-commit: note: some tracked files have unstaged changes; the gate checks the files on disk." >&2
+fi
+
+out="$(bash scripts/rbx_check.sh 2>&1)"
+rc=$?
+if [ $rc -ne 0 ]; then
+	echo "$out" >&2
+	echo >&2
+	echo "pre-commit: rbx_check failed, so nothing was committed. Fix the FAIL lines above and commit again." >&2
+	exit 1
+fi
+echo "pre-commit: rbx_check $(echo "$out" | tail -n 1)"
+exit 0

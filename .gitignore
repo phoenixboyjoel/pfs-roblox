@@ -1,5 +1,8 @@
 # raw copies of prior projects — reference only
 _import/
+# asset working files (binaries never go in git; the ledger row is the record)
+assets/raw/
+assets/out/
 # build outputs
 *.rbxl
 *.rbxlx
