@@ -143,3 +143,26 @@ Three hardening changes to `ChibiKit` from the `luau-reviewer` pass, replayed in
 | Empty model after a good one | no pieces kept, `ready()` false |
 
 Not exercised: `ingest` throwing part-way (the new `pcall`); that path is type-checked only.
+
+## Session 7 (2026-11-28) - daily spin wheel
+
+BloxBase's free Spin Wheel template: its menu and art mounted as they are, our `SpinService`
+behind it. Played in a separate Studio window on `build/build-a-chibi.rbxl` (a local file, not
+the dev place), one player.
+
+| Checked | Result |
+|---|---|
+| Boot | `chibikit ok 71 pieces`, `boot ok PLAYTEST READY`, no errors beyond the usual DataStore-access lines |
+| Rail button | "Free Spin READY" shows on the left, under the mannequin panel |
+| Open, by a real click | menu opens with blur; HUD and mannequin panel hide; odds list reads 1, 4, 8, 10, 12, 15, 20, 30 percent |
+| Spin, by a real click | wheel stopped on the slice the server chose (`spin ok slice5 +400`); "YOU WON 400 COINS!"; Coins 75 to 475 |
+| Second request at once | refused: "Wait for the wheel to stop" |
+| Request after the stop | refused: "No spins left. Next free spin in 23h 59m" |
+| After the review fixes | same three results from the remote; attributes published on load |
+
+Seen and left: a toast draws over the SPIN button while the menu is open. The screenshots have
+black bands; that is the capture tool and the test window's size.
+
+Not looked at: sound (none set), phones, gamepad, respawn with the menu open, a second player,
+saving across sessions (in-memory profiles), the jackpot announcement, the in-world wheel (not
+taken).
