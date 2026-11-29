@@ -68,6 +68,15 @@ Each step prints `[PFS-MARK] <step> <ok|fail> <detail>`; missing marker = fail.
 | mid-action-leave | kick the carrier mid-carry (`player:Kick()` in Server); assert item returned/dropped, no error | `leave ok` |
 | late-joiner | add a second player after 60 s; assert plot assigned, HUD populated, remotes present | `latejoin ok` |
 | data | release + reload profile; assert cash/items/rebirth persisted (test universe DataStores) | `data ok` |
+
+Games without a belt drive two steps differently. `games/fling-and-hatch` (no `SpawnService`
+belt, no `SPAWN_PERIOD`):
+
+| Step | Drive | Marker |
+|---|---|---|
+| first-purchase | give cash via Admin, then `/pfs fling plain` (the real server fling, minus the at-the-pad check) | `purchase ok <egg> <cash_after>` |
+| income | wait one flight (`GameConfig.fling.flightSeconds` + 1 s) for `hatch ok <item> <slot\|swap\|none>` and `place ok`; then read income/sec from profile | `income ok <value>` |
+| mid-action-leave (extra) | kick a player while their egg is in the air; assert the hatch is in their saved profile | `leavebank ok <item>` |
 | console | zero `error` lines, warn count ≤ 3 | `console ok <warns>` |
 | screenshot | one `screen_capture` per HUD state | file names in the report |
 
