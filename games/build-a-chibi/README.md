@@ -7,7 +7,7 @@ make a figure. Brief: `docs/launch/build-a-chibi/brief.md`. Decisions and the A-
 State on 2026-11-27: passes `rbx_check` (format, lint, strict typecheck, Lune tests, rojo build,
 safety gates) and was played in Studio by the agent, single player, on an unpublished local place:
 `docs/checkins/exports/playtest-build-a-chibi-2026-11-27.md`. Not yet played by a person, and
-never with two players. No sound. Launch package drafts: `docs/launch/build-a-chibi/`.
+never with two players. Sound added 2026-11-28 from the Creator Store, chosen unheard. Launch package drafts: `docs/launch/build-a-chibi/`.
 
 Characters draw two ways. The mesh kit modelled in Blender (`assets/out/chibi_kit.glb`,
 71 pieces, built by `scripts/assets/chibi_kit/build_kit.py`) is uploaded as Model asset
@@ -133,7 +133,7 @@ mannequin and the index.
 
 ## Not built yet
 
-Sound (every audio id is 0), product and pass ids, an odds panel (so no paid lucky roll), a
+Product and pass ids, an odds panel (so no paid lucky roll), a
 world event beyond the restock, mesh art if the code-built characters are not enough, and the
 store images. Anti-grief defaults, data contracts and the template's own markers are unchanged:
 see `games/_template/README.md`.

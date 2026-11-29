@@ -367,26 +367,33 @@ GameConfig.analytics = {
 	enabledInStudio = false,
 }
 
--- Keys with id 0 are skipped by Audio (logged once). Fill from assets/ledger.csv rows.
+-- Every id is a free Creator Store upload by Roblox, APMOfficial or ProSoundEffects (Roblox's
+-- own sounds and its licensed music and effects partners); rows in assets/ledger.csv. Chosen
+-- from names and descriptions, not by ear. TODO(joel): listen and swap any that do not fit.
+-- Keys with id 0 are skipped by Audio.
 GameConfig.audio = {
-	click = { id = 0, volume = 0.5, channel = "ui" },
-	open = { id = 0, volume = 0.5, channel = "ui" },
-	close = { id = 0, volume = 0.4, channel = "ui" },
-	error = { id = 0, volume = 0.5, channel = "ui" },
-	notify = { id = 0, volume = 0.5, channel = "ui" },
-	coin = { id = 0, volume = 0.5, pitchJitter = 0.08 },
-	purchase = { id = 0, volume = 0.6 },
-	place = { id = 0, volume = 0.6 },
-	reveal_common = { id = 0, volume = 0.5 },
-	reveal_rare = { id = 0, volume = 0.7 },
-	reveal_legendary = { id = 0, volume = 0.9 },
-	lock_on = { id = 0, volume = 0.6 },
-	lock_alarm = { id = 0, volume = 0.6 },
-	theft_start = { id = 0, volume = 0.7 },
-	theft_delivered = { id = 0, volume = 0.8 },
-	rebirth = { id = 0, volume = 0.9 },
-	restock = { id = 0, volume = 0.6 },
-	music_base = { id = 0, volume = 0.35, channel = "music", looped = true },
+	click = { id = 15675032796, volume = 0.5, channel = "ui" }, -- Roblox_UI_Small_Click
+	open = { id = 15675024286, volume = 0.5, channel = "ui" }, -- Roblox_UI_Whoosh_01
+	close = { id = 15675028888, volume = 0.4, channel = "ui" }, -- Roblox_UI_Whoosh_02
+	error = { id = 15675075163, volume = 0.5, channel = "ui" }, -- Roblox_UI_Delete
+	notify = { id = 15675085146, volume = 0.5, channel = "ui" }, -- Roblox_UI_Indicator
+	coin = { id = 9126073064, volume = 0.5, pitchJitter = 0.08 }, -- Synth Sparkle Tone High Pitch Bell Tone Ding (SFX)
+	purchase = { id = 9113728049, volume = 0.6 }, -- Cash Register 2 (SFX)
+	place = { id = 15675055424, volume = 0.6 }, -- Roblox_UI_Cute_Pop
+	reveal_common = { id = 15675043410, volume = 0.5 }, -- Roblox_UI_Tonal_Stinger
+	reveal_rare = { id = 1842368599, volume = 0.7 }, -- Orchestral Effect (f)
+	reveal_legendary = { id = 9040233151, volume = 0.9 }, -- Light Fun Orchestral Transition 03
+	lock_on = { id = 9116785204, volume = 0.6 }, -- Metal Ratchet Small Ratchet Clicks 13 (SFX)
+	lock_alarm = { id = 9113085764, volume = 0.6 }, -- Alarm Buzzer 5 (SFX)
+	theft_start = { id = 1847488076, volume = 0.7 }, -- Quirky Mystery E
+	theft_delivered = { id = 1840076509, volume = 0.8 }, -- Through the Roof (sting)
+	rebirth = { id = 1839997938, volume = 0.9 }, -- Correct Answer 3
+	restock = { id = 9114556826, volume = 0.6 }, -- Gas Pump Bell Cu Metallic Dinging Muted 1 (SFX)
+	-- The spin wheel's own menu plays these three (SpinWheelConfig hands it the ids).
+	spin_tick = { id = 15675059323, volume = 0.3 }, -- Roblox_UI_Bright_Click
+	spin_win = { id = 1848287311, volume = 0.6 }, -- The Little Things - Hit
+	spin_jackpot = { id = 1846251722, volume = 0.8 }, -- Fortune Fun "Star Prize"
+	music_base = { id = 1836957400, volume = 0.35, channel = "music", looped = true }, -- Let Your Fingers Dance
 }
 
 GameConfig.admin = {

@@ -29,4 +29,5 @@ stand, its sounds and its Robux spin packs. `SpinService` replaces the server.
   safety greps, which read `.luau` and `.json` only. They were read by hand on 2026-11-28.
 - Thirteen image ids in here belong to someone else (rows in `assets/ledger.csv`). If one is
   removed, that picture goes blank.
-- Silent: no sound ids are set.
+- Sound: the menu plays `GameConfig.audio` spin_tick, spin_win, spin_jackpot and error;
+  `SpinMenuController` sets their volume. The template's own sound uploads are not used.

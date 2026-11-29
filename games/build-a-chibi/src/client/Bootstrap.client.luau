@@ -62,6 +62,11 @@ end)
 Input.Init()
 Input.Start()
 
+-- Background music, at the default music volume until the player changes it in Settings.
+if Audio.has("music_base") then
+	Audio.playMusic("music_base", 2)
+end
+
 local Controllers = script.Parent.controllers
 local order = {
 	"SettingsController",

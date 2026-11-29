@@ -18,6 +18,12 @@ end
 local ICONS: { [string]: number } = { coin = art.coin, bag = art.bag, star = art.star }
 local CURRENCY = string.upper(GameConfig.theme.currencyName)
 
+-- The menu makes its own Sound objects from these. "" means silent (an id of 0 is a placeholder).
+local function sound(key: string): string
+	local def = ((GameConfig.audio :: any) :: { [string]: { id: number } })[key]
+	return if def and def.id > 0 then image(def.id) else ""
+end
+
 local prizes = {}
 for index, prize in spin.prizes do
 	prizes[index] = {
@@ -42,8 +48,13 @@ return {
 	AnnounceJackpot = false, -- SpinService announces it
 	-- No spin packs are sold in this build.
 	Products = {} :: { { spins: number, productId: number, label: string } },
-	-- The template's sounds are someone else's uploads; left silent until ours are chosen.
-	Sounds = {} :: { [string]: string },
+	-- Ours, from GameConfig.audio; the template's own sound uploads are not used.
+	Sounds = {
+		Tick = sound("spin_tick"),
+		Win = sound("spin_win"),
+		Jackpot = sound("spin_jackpot"),
+		Error = sound("error"),
+	} :: { [string]: string },
 	SetProcessReceipt = false,
 	SaveData = false,
 }
