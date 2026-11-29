@@ -215,7 +215,9 @@ defaults; the rebirth ladder is `rebirthBase` 500,000 × `rebirthGrowth` 2.75 pe
 +0.5 multiplier per rebirth, and a rebirth clears the burrow; theft pays the thief the item
 itself (100% of that slot's income, above the recipe's 25% floor); `theftBounty` 0.
 
-Other numbers, all proposals: 14 motes on the field; sweep radius 5 studs; flight about 3 s.
+Other numbers, all proposals: 14 motes on the field; valley half-width 40 studs at the
+landing distance; sweep radius 3 studs; flight about 3 s. The first build used 16 and 5, and
+one throw in the first Studio playtest swept 9 of the 14 motes, so aim did not matter.
 
 Paid random (OG-2, Joel's to answer): the template's `luckyRoll` product is a declared paid
 random roll. Eggs are bought with Coins, and Coins are sold for Robux, so an egg may itself

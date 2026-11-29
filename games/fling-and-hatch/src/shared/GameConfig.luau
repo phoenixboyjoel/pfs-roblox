@@ -246,9 +246,11 @@ GameConfig.fling = {
 	-- Every egg flies this far from the Launch Pad (studs). Aim picks the line, not the range.
 	range = 220,
 	-- Half the valley's width at the landing distance: full left / full right aim.
-	halfWidth = 16,
+	-- 40 against a sweep of 3 puts about two motes on an average line and four on a good
+	-- one; at 16 against 5 the first playtest swept 9 of 14 on a single throw.
+	halfWidth = 40,
 	-- A mote is swept when the egg's ground track passes this close to it.
-	sweepRadius = 5,
+	sweepRadius = 3,
 	moteCount = 14,
 	-- Luck = luckBase + luckPerMote x motes swept, capped. Rarity roll only; mutations roll
 	-- at their normal odds (brief.md, Luck).

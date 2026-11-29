@@ -185,7 +185,8 @@ local function buildSign(parent: Instance)
 	local post = anchored(
 		"Sign",
 		Vector3.new(1.2, 9, 1.2),
-		CFrame.new(laneToWorld(-6, 0, 4.5)),
+		-- Off to the side of the three egg pads, so it never hides one.
+		CFrame.new(laneToWorld(-2, -(EGG_SPACING * 1.5 + 6), 4.5)),
 		Color3.fromRGB(60, 50, 44)
 	)
 	post.Material = Enum.Material.Wood
@@ -225,6 +226,19 @@ end
 -- Three floor zones along the valley so it reads as distance bands. Greybox only: silhouettes,
 -- palette and Lighting are brief.md TODOs. Nothing happens to a player who walks out here.
 local function buildLane(parent: Instance)
+	-- Ground under the whole valley: it runs past the baseplate's edge, and without this the
+	-- far zones hang over the void (first playtest). Top just below the baseplate's.
+	local groundFrom = 40
+	local groundTo = CFG.range + LANE_FLOOR_MARGIN + 60
+	local groundCentre = laneToWorld((groundFrom + groundTo) / 2, 0, -1.05)
+	local ground = anchored(
+		"Ground",
+		Vector3.new(CFG.halfWidth * 2 + 160, 2, groundTo - groundFrom),
+		CFrame.lookAt(groundCentre, groundCentre + LANE_DIR),
+		Color3.fromRGB(110, 140, 72)
+	)
+	ground.Material = Enum.Material.Grass
+	ground.Parent = parent
 	local to = CFG.range + LANE_FLOOR_MARGIN
 	local zoneLength = (to - LANE_FLOOR_FROM) / #ZONE_COLORS
 	local width = CFG.halfWidth * 2 + 16
